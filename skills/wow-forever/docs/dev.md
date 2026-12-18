@@ -1,6 +1,6 @@
 # WoW Forever: changing the tools (sub-skill of wow-forever)
 
-Read this only when you edit the CraftAdvisor addon or the scripts in this skill. The file map is below; launchers `setup.cmd`, `craft.cmd` (opens Claude Code on Sonnet with "what to craft now?"; setup copies it to `%USERPROFILE%\wow-forever-ah\`). There is no AH collector: the cloud feed is off (reference.md "AH data"); prices come from TSM in game.
+Read this only when you edit the CraftAdvisor addon or the scripts in this skill. The file map is below; launchers `setup.cmd`, `craft.cmd` (opens Claude Code on Sonnet with "what to craft now?"; setup copies it to `%USERPROFILE%\wow-forever-ah\`), `plan.cmd` (installs the plugin if missing, then asks Claude for the AH plan; setup copies it there and to the Desktop as "WoW AH Plan.cmd"). There is no AH collector: the cloud feed is off (reference.md "AH data"); prices come from TSM in game.
 
 ## Files
 

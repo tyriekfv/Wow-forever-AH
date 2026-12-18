@@ -49,6 +49,13 @@ if (Test-Path $oldLauncher) { Remove-Item $oldLauncher -Force; Write-Ok 'removed
 # craft.cmd ("what to craft now" in Claude Code / Sonnet) doesn't depend on the skill path: copy it as is (UTF-8, no BOM)
 $craftSrc = Join-Path $skill 'craft.cmd'
 if (Test-Path $craftSrc) { Copy-Item $craftSrc (Join-Path $home2 'craft.cmd') -Force; $summary.craftLauncher = (Join-Path $home2 'craft.cmd') }
+# plan.cmd = one double-click for the AH plan: copied next to craft.cmd and onto the Desktop as "WoW AH Plan.cmd"
+$planSrc = Join-Path $skill 'plan.cmd'
+if (Test-Path $planSrc) {
+    Copy-Item $planSrc (Join-Path $home2 'plan.cmd') -Force
+    $desk = [Environment]::GetFolderPath('Desktop')
+    if ($desk -and (Test-Path $desk)) { Copy-Item $planSrc (Join-Path $desk 'WoW AH Plan.cmd') -Force; $summary.planLauncher = (Join-Path $desk 'WoW AH Plan.cmd') }
+}
 
 # ---------- 2. find WoW Forever ----------
 Write-Step 'WoW Forever install'
