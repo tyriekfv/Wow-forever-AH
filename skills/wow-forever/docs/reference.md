@@ -22,13 +22,13 @@ CraftAdvisorDB = {
       class, level, money (copper), bagsScanned, bankScanned,
       location = { zone, subZone?, map?, mapID?, x?, y? (percent, like /way; nil in instances),
                    instance? ("party"|"raid"|"pvp"|"arena"|"scenario"), t },  -- last known, as of the last save
-      bags = { [itemID] = count }, bank = { [itemID] = count },
+      bags = { [itemID] = count }, bank = { [itemID] = count }, bound = { [itemID] = true },   -- bound: a soulbound copy is in the bags (addon 1.8.0+)
       professions = {
         ["Tailoring"] = { rank, maxRank, scanned, isCraft?,   -- isCraft = Enchanting craft window
           recipes = { { name, difficulty ("optimal"/"medium"/"easy"/"trivial"),
                         output = itemID|nil, minMade, maxMade, cooldown?,
                         reagents = { { id, qty } } } } } } } },
-  items = { [itemID] = { name, quality, stack, vendorSell, ah, ageDays, vendorBuy, market?, hist?, de? } },   -- market / hist / de: TSM DBMarket / DBHistorical / Destroy
+  items = { [itemID] = { name, quality, stack, vendorSell, ah, ageDays, vendorBuy, market?, hist?, de?, class?, bind? } },   -- market / hist / de: TSM DBMarket / DBHistorical / Destroy; class / bind: GetItemInfo classID (2 weapon, 4 armor) and bindType (1.8.0+)
   settings = { trackSellers (false), scansToKeep (1-3, default 3), minimap = { hide?, minimapPos? } },  -- set in the in-game window
   market = {                                   -- our own full AH scans: the newest + a small buffer
     older? = { <scan>, ... },                  -- previous scans, oldest first (scansToKeep - 1 at most)

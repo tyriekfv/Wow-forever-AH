@@ -62,10 +62,10 @@ Prices come from **TradeSkillMaster** in game: market value, historical value, m
 Open the AH: the **CraftAdvisor Trade** panel appears next to it.
 
 1. **Scan:** a TSM scan, then CraftAdvisor **Scan market**. Deals are found automatically: snipes, disenchant buys (if you know Disenchant) and items cheaper than a merchant pays.
-2. **Optional:** Save + Reload, ask Claude for a plan, then `/reload`. The plan joins the queue.
+2. Save + Reload and ask Claude for a plan. Claude decides everything (what to post, buy out, vendor); then `/reload`. The plan joins the queue.
 3. **Press Next (or your bound key) once per action.** Every press does one thing (buy, post or cancel) after checking the live listing against the step's price limit. WoW allows only one AH action per click; the addon never acts by itself.
    Nothing is ever undercut: items are posted at the market price. If others list below market, they are bought out first when reselling them at market pays and fits your gold; otherwise your items go up at market anyway. Claude's plans are checked against your gold so they can always be completed in full.
-4. Bought items arrive by mail. Take them, come back, and their post steps continue. Sell vendor flips with the button at a merchant; disenchant with the panel's Disenchant button.
+4. Bought items arrive by mail. At the mailbox press **Collect all** (under the mail window); come back, and their post steps continue. At a merchant press **Sell junk + vendor items**: it sells grey items and what the plan or the deals marked for the merchant, only when that pays. Disenchant with the panel's Disenchant button.
 
 Bind a key: Key Bindings → AddOns → CraftAdvisor. Gold earned and spent is tracked in game; `/ca gold` shows today, and Claude's `gold.ps1` shows the full report.
 
@@ -76,6 +76,7 @@ Bind a key: Key Bindings → AddOns → CraftAdvisor. Gold earned and spent is t
 | Параметр | Що задає |
 |---|---|
 | `wowPath` | папка `_forever_` |
+| `keepItems` | item ids Claude's plans never sell or post (things you use yourself) |
 | `faction` | `H` або `A` (необов'язково): маршрут прокачки не пропонує вендорів іншої фракції |
 | `cloud` | звідки брати ціни аукціону (див. вище) |
 | `historyDailyDays` | скільки зберігати історію цін зі сканів у грі |

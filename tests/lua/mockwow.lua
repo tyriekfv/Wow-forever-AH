@@ -84,7 +84,8 @@ NUM_BAG_SLOTS = 4
 C_Container = {
     GetContainerNumSlots = function(bag) return M.bags[bag] and 16 or 0 end,
     GetContainerItemLink = function(bag, slot) local s = M.bags[bag] and M.bags[bag][slot]; return s and ("|Hitem:" .. s[1] .. "|h[x]|h") end,
-    GetContainerItemInfo = function(bag, slot) local s = M.bags[bag] and M.bags[bag][slot]; return s and { stackCount = s[2], itemID = s[1] } end,
+    GetContainerItemInfo = function(bag, slot) local s = M.bags[bag] and M.bags[bag][slot]; return s and { stackCount = s[2], itemID = s[1], isBound = s[3] or false } end,
+    GetContainerNumFreeSlots = function(bag) local n = 16; for _ in pairs(M.bags[bag] or {}) do n = n - 1 end; return n end,
     UseContainerItem = function(bag, slot) table.insert(M.used, { bag, slot }) end,
 }
 M.used = {}
@@ -123,6 +124,13 @@ C_AuctionHouse = {
     GetOwnedAuctionInfo = function(i) local o = M.owned[i]; return o and { auctionID = o[1], itemKey = { itemID = o[2] }, quantity = o[3], buyoutAmount = o[4], status = 0 } end,
 }
 M.searches = {}
+
+-- mailbox: M.inbox[i] = { money, cod, items }; M.looted records AutoLootMailItem(i)
+M.inbox, M.looted = {}, {}
+function GetInboxNumItems() return #M.inbox end
+function GetInboxHeaderInfo(i) local m = M.inbox[i]; if not m then return end
+    return nil, nil, "Sender", "Subject", m[1] or 0, m[2] or 0, 3, m[3] or 0 end
+function AutoLootMailItem(i) table.insert(M.looted, i); local m = table.remove(M.inbox, i); if m and m[1] then M.SetMoney(M.money + m[1]) end end
 
 -- load the addon
 local frame

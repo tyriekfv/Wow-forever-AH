@@ -3,6 +3,9 @@
 
   "wowPath": "",
 
+  "_keepItems": "item ids plan.ps1 -Draft never sells, posts or vendors (things you use yourself).",
+  "keepItems": [],
+
   "_faction": "H or A (optional): analyze -Learn then skips recipe vendors of the other faction.",
   "faction": "",
 

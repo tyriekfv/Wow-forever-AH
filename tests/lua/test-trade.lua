@@ -25,6 +25,7 @@ TSM_API = { GetCustomPriceValue = function(src, s) local id = tonumber(s:match("
 CraftAdvisorPlan = { made = 1799999000, note = "test plan", budget = 500000, steps = {
     { a = "buy", id = 2318, qty = 20, max = 6000, use = "resell", value = 10000, why = "cheap leather" },
     { a = "bogus", id = 1 },
+    { a = "vendor", id = 2589, qty = 5, why = "merchant pays more" },
 } }
 
 local ns = M.Load(ADDON, { "Core.lua", "Inventory.lua", "Prices.lua", "Professions.lua", "MarketScan.lua", "LiveScan.lua",
@@ -38,12 +39,18 @@ io.write("plan import\n")
 local q = CraftAdvisorDB.queue
 check("plan: valid step imported, bogus one dropped", #q.steps == 1 and q.steps[1].id == 2318 and q.steps[1].src == "plan", #q.steps)
 M.Fire("PLAYER_LOGIN"); M.Run(1)
-check("plan: the same plan is not imported twice", #q.steps == 1)
+check("plan: vendor step marks the items for the merchant button", q.vendor[2589] == 5, q.vendor[2589])
+check("plan: the same plan is not imported twice", #q.steps == 1 and q.vendor[2589] == 5)
+M.bags[2][1] = { 6948, 1, true }; M.items[6948] = { name = "Hearthstone" }
+ns.ScanInventory()
+local me = CraftAdvisorDB.chars[ns.charKey or "Tester-"] or select(2, next(CraftAdvisorDB.chars))
+check("inventory: soulbound items recorded", me and me.bound and me.bound[6948] == true, me and me.bound and next(me.bound))
+M.bags[2][1] = nil; ns.ScanInventory()
 
 io.write("commodity buy (two presses: start, confirm)\n")
 M.listings[2318] = { { 5000, 8 }, { 5500, 6, own = true }, { 5900, 10 }, { 7000, 50 } }
 M.Fire("AUCTION_HOUSE_SHOW"); M.Run(5)
-check("budget is 25% of gold", ns.budget == 250000, ns.budget)
+check("budget is 90% of gold", ns.budget == 900000, ns.budget)
 check("plan budget loaded from the plan", q.planBudget == 500000, q.planBudget)
 check("buy: ready, own listing ignored, stops at max", ns.trade.phase == "ready" and ns.trade.text:find("BUY 18 x Light Leather"), ns.trade.text)
 local n0 = #M.calls
@@ -140,7 +147,16 @@ for _, s in ipairs(q.steps) do srcs[s.src] = s end
 check("vendor deal: 40 Linen at max 5c", srcs.vendor and srcs.vendor.id == 2589 and srcs.vendor.qty == 40 and srcs.vendor.max == 5)
 check("disenchant deal: 1 Green Sword at max 90s", srcs.de and srcs.de.id == 9999 and srcs.de.qty == 1 and srcs.de.max == 9000)
 check("snipe deal: 30 Silk at max 9s, to resell", srcs.snipe and srcs.snipe.id == 4306 and srcs.snipe.qty == 30 and srcs.snipe.use == "resell")
-check("deals sorted by profit (snipe 30g first)", q.steps[1].src == "snipe", q.steps[1].src)
+check("deals sorted by profit per gold (vendor 160% first, then snipe, then DE)",
+    q.steps[1].src == "vendor" and q.steps[2].src == "snipe" and q.steps[3].src == "de", q.steps[1].src)
+local sb, ss = ns.budget, ns.spent
+ns.budget, ns.spent = 30000, 0     -- room for the vendor (2s) and snipe (2g70s) deals, not the 90s DE buy as well
+ns.FindDeals(true)
+local got = {}
+for _, s in ipairs(q.steps) do got[#got + 1] = s.src end
+check("budget filled by best return: vendor + snipe, DE left out", table.concat(got, ",") == "vendor,snipe", table.concat(got, ","))
+ns.budget, ns.spent = sb, ss
+ns.FindDeals(true)
 M.spells[13262] = false
 ns.FindDeals(true)
 local hasDE = false
@@ -188,17 +204,32 @@ q.steps = {}; M.owned = {}
 io.write("vendor flips at a merchant\n")
 M.Fire("AUCTION_HOUSE_CLOSED")
 q.vendor = { [2589] = 40 }
-M.bags[1][1] = { 2589, 20 }; M.bags[1][2] = { 2589, 20 }; M.bags[1][3] = { 2589, 50 }
+M.items[4865] = { name = "Ruined Pelt", sell = 5, quality = 0 }
+M.bags[1][1] = { 2589, 20 }; M.bags[1][2] = { 2589, 20 }; M.bags[1][3] = { 2589, 50 }; M.bags[1][4] = { 4865, 3 }
 M.used = {}
 M.Fire("MERCHANT_SHOW")
-ns.SellVendorFlips()
-check("sells the two 20-stacks bought, not the player's own 50", #M.used == 2 and q.vendor[2589] == nil, #M.used)
+ns.SellToVendor()
+check("sells the two 20-stacks bought and the grey junk, not the player's own 50", #M.used == 3 and q.vendor[2589] == nil, #M.used)
+M.bags[1][4] = nil
 M.SetMoney(M.money + 520)
 last = CraftAdvisorDB.gold.log[#CraftAdvisorDB.gold.log]
 check("ledger: vendor income recorded", last.d == 520 and last.ctx == "vendor")
 M.Fire("MERCHANT_CLOSED")
 local inc, out = ns.GoldToday()
 check("today's totals", inc == 520 and out == 98100 + 65000 + 8800, inc .. "/" .. out)
+
+io.write("mailbox: collect all\n")
+local m0 = M.money
+M.inbox = { { 12500, 0, 0 }, { 0, 0, 2 }, { 0, 5000, 1 }, { 300, 0, 0 } }   -- sale gold, items, a COD mail, gold
+M.Fire("MAIL_SHOW")
+ns.CollectMail(); M.Run(10)
+check("collects every mail but the cash-on-delivery one", #M.looted == 3 and #M.inbox == 1 and M.inbox[1][2] == 5000, #M.looted)
+check("the gold arrived", M.money - m0 == 12800, M.money - m0)
+check("reports what it did", M.Printed("mail collected") and M.Printed("cash%-on%-delivery"))
+M.inbox, M.looted = { { 100, 0, 0 }, { 100, 0, 0 } }, {}
+ns.CollectMail(); ns.CollectMail(); M.Run(10)
+check("pressing again stops it", #M.looted == 1, #M.looted)
+M.Fire("MAIL_CLOSED"); M.inbox = {}
 
 io.write("no protected call happens outside a press\n")
 local before = #M.calls

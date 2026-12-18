@@ -52,8 +52,8 @@ function ns.RefreshPrices()
     local api = (not tsm) and ns.HasAuctionator()
     local items = {}
     for id in pairs(CollectItemIDs()) do
-        local name, _, quality, _, _, _, _, stack, _, _, sellPrice = GetItemInfo(id)
-        local e = { name = name, quality = quality, stack = stack, vendorSell = sellPrice }
+        local name, _, quality, _, _, _, _, stack, _, _, sellPrice, classID, _, bindType = GetItemInfo(id)
+        local e = { name = name, quality = quality, stack = stack, vendorSell = sellPrice, class = classID, bind = bindType }
         if tsm then
             -- lowest current buyout, else the recent / market value from TSM's AuctionDB
             e.ah = TsmPrice("DBMinBuyout", id) or TsmPrice("DBRecent", id) or TsmPrice("DBMarket", id)

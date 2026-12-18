@@ -103,8 +103,8 @@ local DEFAULTS = {
     vendorMinProfit = 200,   -- a below-vendor deal must make at least this much (2s)
     snipePct = 70,           -- snipe: buy at or below this % of the market value
     maxBuyUnit = 0,          -- never buy a unit above this price (0 = no limit)
-    maxDeals = 30,           -- deals queued from one scan
-    budgetPct = 25,          -- spend at most this % of your gold per AH visit ...
+    maxDeals = 100,          -- deals queued from one scan (best profit per gold first, while the budget lasts)
+    budgetPct = 90,          -- spend at most this % of your gold per AH visit (the rest: deposits, repairs) ...
     budget = 0,              -- ... or this fixed amount when above 0
     postDuration = 2,        -- 1 = 12 h, 2 = 24 h, 3 = 48 h
 }

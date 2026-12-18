@@ -517,18 +517,25 @@ QuestieDB.npcData = [[return {
     $gl = Join-Path $tmp 'trade.lua'
     # a character with 102g67s; bags: 18 Light Leather (market 1g), 20 Silk (market 20s), 5 Linen (vendor pays as much as the AH)
     # last scan: Light Leather 10 at 65s below market; Silk 500 at 19s (too many to buy out); Linen ignored
+    # + 100 Wool (market 60s; 205 at 48s below market: pays, but less per gold than the leather, and both don't fit),
+    #   a soulbound Hearthstone, Copper Ore in keepItems, a grey Ruined Pelt (the merchant button sells it)
     @"
 CraftAdvisorDB = {
   ["pricesUpdated"] = $now,
-  ["chars"] = { ["Tester-"] = { ["money"] = 1026750, ["bagsScanned"] = $now, ["bags"] = { [2318] = 18, [4306] = 20, [2589] = 5 } } },
+  ["chars"] = { ["Tester-"] = { ["money"] = 1026750, ["bagsScanned"] = $now, ["bags"] = { [2318] = 18, [4306] = 20, [2589] = 5, [2592] = 100, [6948] = 1, [2770] = 4, [4865] = 3 }, ["bound"] = { [6948] = true } } },
   ["items"] = {
     [2318] = { ["name"] = "Light Leather", ["market"] = 10000, ["vendorSell"] = 15 },
     [4306] = { ["name"] = "Silk Cloth", ["market"] = 2000, ["vendorSell"] = 150 },
-    [2589] = { ["name"] = "Linen Cloth", ["market"] = 12, ["vendorSell"] = 13 },
+    [2589] = { ["name"] = "Linen Cloth", ["market"] = 12, ["vendorSell"] = 13, ["quality"] = 1, ["class"] = 7 },
+    [2592] = { ["name"] = "Wool Cloth", ["market"] = 6000, ["vendorSell"] = 10, ["quality"] = 1, ["class"] = 7 },
+    [6948] = { ["name"] = "Hearthstone", ["quality"] = 1 },
+    [2770] = { ["name"] = "Copper Ore", ["market"] = 500, ["vendorSell"] = 5 },
+    [4865] = { ["name"] = "Ruined Pelt", ["vendorSell"] = 5, ["quality"] = 0, ["class"] = 15 },
   },
   ["market"] = { ["latest"] = { ["time"] = $now, ["items"] = {
     [2318] = { ["ladder"] = "6500:10,12000:30" },
     [4306] = { ["ladder"] = "1900:500,2100:40" },
+    [2592] = { ["ladder"] = "4800:205,6500:50" },
   } } },
   ["gold"] = {
     ["log"] = {
@@ -551,7 +558,7 @@ CraftAdvisorDB = {
     '[ { "a": "buy", "id": 2318, "qty": 20, "max": "60s", "use": "resell", "value": "1g", "why": "Leather is \"cheap\"" },
        { "a": "post", "id": 4306, "qty": 20, "price": 2100, "floor": "15s", "clear": false }, { "a": "cancel", "id": 4306 } ]' | Set-Content $pj -Encoding ASCII
     $out = Run 'query\plan.ps1' @('-Steps', $pj, '-Note', 'test', '-File', $gl, '-AddonDir', $addonDir)
-    CheckMatch 'plan: summary with spend, deposits and gold' $out 'PLAN: 3 step\(s\) written .*buy 1, post 1, cancel 1\); buys spend at most 12g00s \+ deposits about 9s90c, of 102g67s gold \(Tester-\)'
+    CheckMatch 'plan: summary with spend, deposits and gold' $out 'PLAN: 3 step\(s\) written .*buy 1, post 1, cancel 1, vendor 0\); buys spend at most 12g00s \+ deposits about 9s90c, of 102g67s gold \(Tester-\)'
     $plan = Get-Content (Join-Path $addonDir 'Plan.lua') -Raw
     CheckMatch 'plan: budget = gold' $plan 'budget = 1026750,'
     CheckMatch 'plan: buy step with money in copper' $plan '\{ a = "buy", id = 2318, qty = 20, max = 6000, use = "resell", value = 10000, why = "Leather is \\"cheap\\"" \}'
@@ -570,17 +577,24 @@ CraftAdvisorDB = {
     CheckMatch 'plan: -Clear' (Get-Content (Join-Path $addonDir 'Plan.lua') -Raw) 'CraftAdvisorPlan = nil'
 
     $dj = Join-Path $tmp 'draft.json'
-    $out = Run 'query\plan.ps1' @('-Draft', '-File', $gl, '-Out', $dj)
+    $ks = Join-Path $tmp 'keep-settings.json'
+    '{ "wowPath": "", "keepItems": [ 2770 ] }' | Set-Content $ks -Encoding ASCII
+    $out = Run 'query\plan.ps1' @('-Draft', '-File', $gl, '-Out', $dj, '-Settings', $ks)
     CheckMatch 'draft: budget from gold' $out 'DRAFT for Tester-: gold 102g67s, reserve 0c, budget 102g67s'
-    CheckMatch 'draft: leather below market is bought out' $out 'Light Leather\s+18\s+1g00s\s+buy out 10 below market for 6g50s, then post all at market'
-    CheckMatch 'draft: silk wall too big to buy out: post at market' $out 'Silk Cloth\s+20\s+20s00c\s+post at market \(500 below market: buyout 95g00s does not fit the budget\)'
-    Check 'draft: vendor-price items are left out' (@($out | Where-Object { $_ -match 'Linen' }).Count) 0
+    CheckMatch 'draft: leather below market is bought out' $out 'Light Leather\s+18\s+18g00s\s+buy out 10 below market for 6g50s .*then post all at market'
+    CheckMatch 'draft: best gain per gold first: wool buyout no longer fits' $out 'Wool Cloth\s+100\s+60g00s\s+post at market \(205 below market: buyout 98g40s does not fit the budget\)'
+    CheckMatch 'draft: silk at 19s resells at 20s minus the cut: no gain, post at market' $out 'Silk Cloth\s+20\s+4g00s\s+post at market \(500 below market: buyout would not pay\)'
+    CheckMatch 'draft: merchant pays more: sell to merchant' $out 'Linen Cloth\s+5\s+65c\s+sell to merchant'
+    CheckMatch 'draft: soulbound skipped' $out 'Hearthstone\s+1\s+-\s+soulbound: skipped'
+    CheckMatch 'draft: keepItems kept' $out 'Copper Ore\s+4\s+-\s+keep \(keepItems\)'
+    CheckMatch 'draft: junk left to the merchant button' $out 'Ruined Pelt\s+3\s+15c\s+junk'
     $dr = @(Get-Content $dj -Raw | ConvertFrom-Json)
-    Check 'draft: steps buy, post, post' (($dr | ForEach-Object { $_.a }) -join ',') 'buy,post,post'
-    Check 'draft: buyout max is the dearest tier below market' "$($dr[0].qty) $($dr[0].max) $($dr[0].value)" '10 6500 10000'
-    Check 'draft: posts at market, never undercut' "$($dr[1].price) $($dr[2].price)" '10000 2000'
+    Check 'draft: steps (most profitable post first, vendor last)' (($dr | ForEach-Object { "$($_.a):$($_.id)" }) -join ',') 'post:2592,buy:2318,post:2318,post:4306,vendor:2589'
+    Check 'draft: buyout max is the dearest tier below market' "$($dr[1].qty) $($dr[1].max) $($dr[1].value)" '10 6500 10000'
+    Check 'draft: posts at market, never undercut' "$($dr[0].price) $($dr[2].price) $($dr[3].price)" '6000 10000 2000'
     $out = Run 'query\plan.ps1' @('-Steps', $dj, '-File', $gl, '-AddonDir', $addonDir)
-    CheckMatch 'draft: the draft is a valid plan' $out 'PLAN: 3 step\(s\) written'
+    CheckMatch 'draft: the draft is a valid plan' $out 'PLAN: 5 step\(s\) written .*vendor 1\)'
+    CheckMatch 'plan: vendor step written' (Get-Content (Join-Path $addonDir 'Plan.lua') -Raw) '\{ a = "vendor", id = 2589, qty = 5, why = "merchant pays 65c" \}'
 
     $out = Run 'query\gold.ps1' @('-File', $gl, '-Days', '7')
     CheckMatch 'gold: balance now' $out 'GOLD now: 102g67s \(Tester-'

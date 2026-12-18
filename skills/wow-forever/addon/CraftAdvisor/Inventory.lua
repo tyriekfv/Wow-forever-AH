@@ -8,34 +8,37 @@ local Char, ItemIDFromLink = ns.Char, ns.ItemIDFromLink
 local GetNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
 local GetSlotLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
 
-local function SlotCount(bag, slot)
+local function SlotCount(bag, slot)   -- count, soulbound
     if C_Container and C_Container.GetContainerItemInfo then
         local info = C_Container.GetContainerItemInfo(bag, slot)
-        return info and info.stackCount or 0
+        return info and info.stackCount or 0, info and info.isBound or false
     end
     local _, count = GetContainerItemInfo(bag, slot)
-    return count or 0
+    return count or 0, false
 end
 
+-- items = { [id] = count }, bound = { [id] = true } for items with a soulbound copy (they can't be sold on the AH)
 local function ScanBags(bagList)
-    local items = {}
+    local items, bound = {}, {}
     for _, bag in ipairs(bagList) do
         local n = GetNumSlots(bag) or 0
         for slot = 1, n do
             local id = ItemIDFromLink(GetSlotLink(bag, slot))
             if id then
-                items[id] = (items[id] or 0) + SlotCount(bag, slot)
+                local count, isBound = SlotCount(bag, slot)
+                items[id] = (items[id] or 0) + count
+                if isBound then bound[id] = true end
             end
         end
     end
-    return items
+    return items, bound
 end
 
 function ns.ScanInventory()
     local bags = {}
     for b = 0, (NUM_BAG_SLOTS or 4) do table.insert(bags, b) end
     local c = Char()
-    c.bags = ScanBags(bags)
+    c.bags, c.bound = ScanBags(bags)
     c.money = GetMoney()
     c.bagsScanned = time()
 end

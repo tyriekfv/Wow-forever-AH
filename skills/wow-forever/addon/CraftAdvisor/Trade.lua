@@ -577,13 +577,13 @@ function ns.FindDeals(quiet)
             local best
             for use, f in pairs(uses) do
                 if f then
-                    local a = { use = use, qty = 0, profit = 0, max = 0 }
+                    local a = { use = use, qty = 0, profit = 0, max = 0, cost = 0 }
                     for _, t in ipairs(Ladder(it.ladder)) do
                         local p, qty = t[1], t[2]
                         if maxUnit > 0 and p > maxUnit then break end
                         local pu = f(p)
                         if not pu or pu <= 0 then break end   -- tiers are cheapest first: the rest pay even less
-                        a.qty, a.profit, a.max = a.qty + qty, a.profit + pu * qty, p
+                        a.qty, a.profit, a.max, a.cost = a.qty + qty, a.profit + pu * qty, p, a.cost + p * qty
                     end
                     if a.qty > 0 and a.profit >= (use == "vendor" and vendorMin or minProfit) and (not best or a.profit > best.profit) then best = a end
                 end
@@ -594,21 +594,35 @@ function ns.FindDeals(quiet)
                     or use == "de" and ("disenchants to about " .. Money(de))
                     or ("market " .. Money(value))
                 table.insert(deals, { a = "buy", id = id, qty = best.qty, max = best.max, src = use, use = use == "snipe" and "resell" or use,
-                    value = value, profit = best.profit, why = why .. ", profit about " .. Money(best.profit) })
+                    value = value, profit = best.profit, cost = best.cost, why = why .. ", profit about " .. Money(best.profit) })
             end
         end
     end
-    table.sort(deals, function(x, y) return x.profit > y.profit end)
     local steps = Q().steps
     for j = #steps, 1, -1 do
         local s = steps[j]
-        if s.a == "buy" and (s.src == "snipe" or s.src == "de" or s.src == "vendor") and j > 1 then table.remove(steps, j) end
+        -- the old deals go (the scan is newer); the first one stays only while it is being bought right now
+        local busy = j == 1 and ns.trade and ns.trade.phase ~= "idle"
+        if s.a == "buy" and (s.src == "snipe" or s.src == "de" or s.src == "vendor") and not busy then table.remove(steps, j) end
     end
-    local limit = tonumber(st.maxDeals) or 30
-    for i = 1, math.min(limit, #deals) do table.insert(steps, deals[i]) end
+    local kept = steps[1]
+    if kept and kept.a == "buy" then
+        for j = #deals, 1, -1 do if deals[j].id == kept.id and deals[j].src == kept.src then table.remove(deals, j) end end
+    end
+    -- the most profitable use of the gold: every kind of deal competes, best profit per gold spent first,
+    -- taken while the budget lasts (a deal that doesn't fit is passed over for smaller ones)
+    table.sort(deals, function(x, y) return x.profit / math.max(1, x.cost) > y.profit / math.max(1, y.cost) end)
+    local left, limit, queued, profit = BudgetLeft(), tonumber(st.maxDeals) or 100, 0, 0
+    for _, d in ipairs(deals) do
+        if queued >= limit then break end
+        if d.cost <= left then
+            table.insert(steps, d)
+            left, queued, profit = left - d.cost, queued + 1, profit + d.profit
+        end
+    end
     if not quiet or #deals > 0 then
-        Note(string.format("deals in the scan of %s: %d found, %d queued%s.", ns.AgoText(scan.time), #deals, math.min(limit, #deals),
-            canDE and "" or " (no Disenchant on this character: disenchant deals off)"))
+        Note(string.format("deals in the scan of %s: %d found, %d queued for %s, profit about %s%s.", ns.AgoText(scan.time), #deals, queued,
+            Money(BudgetLeft() - left), Money(profit), canDE and "" or " (no Disenchant on this character: disenchant deals off)"))
     end
     if T.phase == "idle" then Prepare() end
 end
@@ -649,7 +663,10 @@ local function ImportPlan()
     for _, st in ipairs(p.steps) do
         local a, id, qty = st.a, tonumber(st.id), tonumber(st.qty) or 1
         local ok = id and qty > 0 and ((a == "buy" and tonumber(st.max)) or a == "post" or a == "cancel")
-        if ok then
+        if a == "vendor" and id and qty > 0 then   -- not an AH step: the merchant button sells it
+            q.vendor[id] = (q.vendor[id] or 0) + qty
+            added = added + 1
+        elseif ok then
             table.insert(q.steps, pos, { a = a, id = id, qty = qty, max = tonumber(st.max), price = tonumber(st.price), floor = tonumber(st.floor),
                 use = st.use or (a == "buy" and "keep" or nil), value = tonumber(st.value), src = "plan", plan = true,
                 clear = st.clear, why = st.why })
@@ -731,29 +748,95 @@ StaticPopupDialogs["CRAFTADVISOR_CLEAR"] = {
 function ns.TradeClear() StaticPopup_Show("CRAFTADVISOR_CLEAR") end
 
 ---------------------------------------------------------------------------
--- At a merchant: sell what was bought to vendor (not an AH action; one click sells them all)
+-- At a merchant: sell grey junk and what is marked for the vendor (bought below what a merchant pays, or a
+-- merchant pays more than the AH would after its cut). Only profitable sales. Not an AH action: one click sells them all.
 ---------------------------------------------------------------------------
-function ns.SellVendorFlips()
-    local q, sold, gold = Q(), 0, 0
+local function VendorPlan()   -- { {bag, slot, id, count} } of what the merchant button sells now
+    local q, out, left = Q(), {}, {}
+    for id, n in pairs(q.vendor) do left[id] = n end
     for bag = 0, (NUM_BAG_SLOTS or 4) do
         for slot = 1, (GetNumSlots(bag) or 0) do
             local id = ns.ItemIDFromLink(GetSlotLink(bag, slot))
-            local left = id and q.vendor[id]
-            local n = id and SlotCount(bag, slot) or 0
-            if left and left > 0 and n > 0 and n <= left then   -- never a stack bigger than what was bought for this
-                UseSlot(bag, slot)
-                q.vendor[id] = left - n
-                if q.vendor[id] <= 0 then q.vendor[id] = nil end
-                sold, gold = sold + n, gold + n * VendorSell(id)
+            if id then
+                local n = SlotCount(bag, slot)
+                local _, _, quality, _, _, _, _, _, _, _, sell = GetItemInfo(id)
+                if quality == 0 and (sell or 0) > 0 then
+                    table.insert(out, { bag, slot, id, n })   -- grey junk: always worth selling
+                elseif left[id] and left[id] > 0 and n <= left[id] and (sell or 0) > 0 then
+                    -- never a stack bigger than what is marked: the rest may be the player's own
+                    table.insert(out, { bag, slot, id, n }); left[id] = left[id] - n
+                end
             end
         end
     end
-    print(string.format("|cff33ff99CraftAdvisor|r sold %d vendor-flip item(s) for about %s.", sold, Money(gold)))
+    return out
 end
-local function VendorFlipsInBags()
+
+function ns.SellToVendor()
+    local q, sold, gold = Q(), 0, 0
+    for _, e in ipairs(VendorPlan()) do
+        UseSlot(e[1], e[2])
+        if q.vendor[e[3]] then
+            q.vendor[e[3]] = q.vendor[e[3]] - e[4]
+            if q.vendor[e[3]] <= 0 then q.vendor[e[3]] = nil end
+        end
+        sold, gold = sold + e[4], gold + e[4] * VendorSell(e[3])
+    end
+    print(string.format("|cff33ff99CraftAdvisor|r sold %d item(s) to the merchant for about %s.", sold, Money(gold)))
+end
+ns.SellVendorFlips = ns.SellToVendor
+
+local function VendorValueInBags()
+    local gold = 0
+    for _, e in ipairs(VendorPlan()) do gold = gold + e[4] * VendorSell(e[3]) end
+    return gold
+end
+
+---------------------------------------------------------------------------
+-- At the mailbox: take the gold and items of every mail (AH sales, purchases, cancelled / expired auctions).
+-- Cash-on-delivery mails are never taken (they cost gold). Not an AH action: one click, then paced like Postal.
+---------------------------------------------------------------------------
+local mail = { busy = false }
+local function FreeSlots()
     local n = 0
-    for id, left in pairs(Q().vendor) do n = n + math.min(left, BagCount(id)) end
+    for bag = 0, (NUM_BAG_SLOTS or 4) do
+        local free = (C_Container and C_Container.GetContainerNumFreeSlots or GetContainerNumFreeSlots)(bag)
+        n = n + (free or 0)
+    end
     return n
+end
+function ns.CollectMail()
+    if mail.busy then mail.busy = false; return end   -- the button doubles as Stop
+    mail.busy, mail.gold, mail.items, mail.skipped = true, 0, 0, 0
+    local i = (GetInboxNumItems() or 0)
+    local startMoney = GetMoney()
+    local function step()
+        if not mail.busy or not mail.open then mail.busy = false; return end
+        if i < 1 then
+            mail.busy = false
+            print(string.format("|cff33ff99CraftAdvisor|r mail collected: %s gold, %d item(s)%s.", Money(GetMoney() - startMoney), mail.items,
+                mail.skipped > 0 and string.format(", %d cash-on-delivery mail(s) left alone", mail.skipped) or ""))
+            return Refresh()
+        end
+        local _, _, _, _, money, cod, _, itemCount = GetInboxHeaderInfo(i)
+        if (cod or 0) > 0 then mail.skipped = mail.skipped + 1; i = i - 1; return C_Timer.After(0, step) end
+        if (itemCount or 0) > 0 and FreeSlots() == 0 then
+            mail.busy = false
+            print("|cffff4444CraftAdvisor|r bags full - sell to a merchant or post, then press Collect all again.")
+            return
+        end
+        if (money or 0) > 0 or (itemCount or 0) > 0 then
+            mail.items = mail.items + (itemCount or 0)
+            if AutoLootMailItem then AutoLootMailItem(i)
+            else
+                if (money or 0) > 0 then TakeInboxMoney(i) end
+                for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do if GetInboxItemLink(i, a) then TakeInboxItem(i, a); break end end
+            end
+        end
+        i = i - 1
+        C_Timer.After(0.6, step)   -- the server needs a moment per mail
+    end
+    step()
 end
 
 ---------------------------------------------------------------------------
@@ -894,15 +977,25 @@ function ns.TradeRefresh()
     end
 end
 
-local merchantBtn
+local merchantBtn, mailBtn
 local function ShowMerchantButton()
     if not MerchantFrame then return end
     if not merchantBtn then
-        merchantBtn = PanelButton(MerchantFrame, "Sell vendor flips", 150, function() ns.SellVendorFlips(); merchantBtn:Hide() end,
-            "Sells the items CraftAdvisor bought on the AH because a merchant pays more for them.")
+        merchantBtn = PanelButton(MerchantFrame, "Sell junk + vendor items", 180, function() ns.SellToVendor(); merchantBtn:Hide() end,
+            "Sells grey junk, items bought on the AH below what a merchant pays, and items a merchant pays more for than the AH. Only profitable sales.")
         merchantBtn:SetPoint("TOPRIGHT", MerchantFrame, "BOTTOMRIGHT", 0, -2)
     end
-    if VendorFlipsInBags() > 0 then merchantBtn:Show() else merchantBtn:Hide() end
+    local gold = VendorValueInBags()
+    if gold > 0 then merchantBtn:SetText("Sell junk + vendor items (" .. Money(gold) .. ")"); merchantBtn:Show() else merchantBtn:Hide() end
+end
+local function ShowMailButton()
+    if not MailFrame then return end
+    if not mailBtn then
+        mailBtn = PanelButton(MailFrame, "Collect all", 120, function() ns.CollectMail() end,
+            "Takes the gold and items of every mail: AH sales, purchases, cancelled and expired auctions. Cash-on-delivery mail is left alone. Click again to stop.")
+        mailBtn:SetPoint("TOPRIGHT", MailFrame, "BOTTOMRIGHT", 0, -2)
+    end
+    mailBtn:Show()
 end
 
 ---------------------------------------------------------------------------
@@ -974,5 +1067,7 @@ ns.On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _)
     end
 end)
 ns.On("MERCHANT_SHOW", function() pcall(ShowMerchantButton) end)
+ns.On("MAIL_SHOW", function() mail.open = true; pcall(ShowMailButton) end)
+ns.On("MAIL_CLOSED", function() mail.open, mail.busy = false, false; if mailBtn then mailBtn:Hide() end end)
 ns.On("MERCHANT_CLOSED", function() if merchantBtn then merchantBtn:Hide() end end)
 ns.On("BAG_UPDATE_DELAYED", Refresh)
