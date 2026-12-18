@@ -40,6 +40,7 @@ function ns.ScanInventory()
     local c = Char()
     c.bags, c.bound = ScanBags(bags)
     c.money = GetMoney()
+    c.canDE = (IsPlayerSpell and IsPlayerSpell(13262)) or false   -- Disenchant: plan.ps1 drafts disenchant buys only then
     c.bagsScanned = time()
 end
 

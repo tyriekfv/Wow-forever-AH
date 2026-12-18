@@ -18,8 +18,15 @@ M.items[4306] = { name = "Silk Cloth", sell = 150, commodity = true }
 M.items[10940] = { name = "Strange Dust", sell = 0, commodity = true }
 
 -- TSM present: market values and disenchant value
-local tsm = { DBMarket = { [2318] = 10000, [4306] = 2000, [9999] = 12000, [10940] = 3000 }, Destroy = { [9999] = 15000 } }
-TSM_API = { GetCustomPriceValue = function(src, s) local id = tonumber(s:match("%d+")); return tsm[src] and tsm[src][id] end }
+-- sales: Silk sells (50%, 100 a day), Strange Dust sells badly (3%)
+local tsm = { DBMarket = { [2318] = 10000, [4306] = 2000, [9999] = 12000, [10940] = 3000 }, Destroy = { [9999] = 15000 },
+    DBRegionSaleRate = { [4306] = 0.5, [10940] = 0.03, [2318] = 0.4 }, DBRegionSoldPerDay = { [4306] = 100, [10940] = 40, [2318] = 50 } }
+TSM_API = { GetCustomPriceValue = function(src, s)
+    local id = tonumber(s:match("%d+"))
+    local name, mul = src:match("^(%w+)%*(%d+)$")
+    local v = tsm[name or src] and tsm[name or src][id]
+    -- TSM rounds price values to whole numbers
+    return v and math.floor(v * (tonumber(mul) or 1) + 0.5) or nil end }
 
 -- a plan Claude wrote
 CraftAdvisorPlan = { made = 1799999000, note = "test plan", budget = 500000, steps = {
@@ -109,8 +116,8 @@ M.bags[0][2] = { 4306, 20 }
 table.insert(q.steps, { a = "post", id = 4306, qty = 20, src = "resell" })
 M.listings[4306] = { { 1900, 500 }, { 2100, 40 } }   -- 500 x 19s = 95g, more than the budget left
 ns.TradePrepare(); M.Run(5)
-check("too expensive to buy out: post at market 20s, with the reason", ns.trade.text:find("POST 20 x Silk Cloth") and ns.trade.text:find("market 2000")
-    and ns.trade.text:find("not bought out: buying them costs"), ns.trade.text)
+check("500 cheaper is more than a day of sales: post at market 20s, with the reason", ns.trade.text:find("POST 20 x Silk Cloth") and ns.trade.text:find("market 2000")
+    and ns.trade.text:find("not bought out: 500 is more than a day of sales"), ns.trade.text)
 check("no buy step added", #q.steps == 1 and q.steps[1].a == "post")
 M.listings[4306] = { { 1, 1 }, { 2100, 40 } }
 ns.TradePrepare(); M.Run(5)
@@ -138,7 +145,7 @@ q.steps = {}; M.bags[0][2] = nil; q.planBudget = 0
 io.write("deals from the market scan\n")
 M.spells[13262] = true   -- can disenchant
 CraftAdvisorDB.market = { latest = { time = M.now, items = {
-    [2589] = { ladder = "5:40,20:100", q = 140, n = 10, med = 20 },          -- 5c < vendor 13c: 40 x 8c = 3s20c profit
+    [2589] = { ladder = "5:40,20:100", q = 140, n = 10, med = 12 },          -- 5c < vendor 13c: 40 x 8c = 3s20c profit
     [9999] = { ladder = "9000:1,25000:3", q = 4, n = 4, med = 25000 },         -- DE 15000*0.95 - 9000 = 5250 profit
     [4306] = { ladder = "900:30,2100:200", q = 230, n = 20, med = 2100 },      -- snipe: 900 <= 70% of 2000, profit 1000/u * 30
 } } }
@@ -163,6 +170,14 @@ ns.FindDeals(true)
 local hasDE = false
 for _, s in ipairs(q.steps) do if s.src == "de" then hasDE = true end end
 check("no Disenchant spell: no disenchant deals", not hasDE)
+CraftAdvisorDB.market.latest.items[10940] = { ladder = "1000:50", q = 50, n = 5, med = 3000 }   -- 33% of market, but rarely sells
+CraftAdvisorDB.market.latest.items[4306] = { ladder = "900:150,2100:200", q = 350, n = 20, med = 2100 }
+ns.FindDeals(true)
+local dust, silk
+for _, s in ipairs(q.steps) do if s.id == 10940 then dust = s end; if s.id == 4306 then silk = s end end
+check("a slow seller (3% sale rate) is not sniped", not dust)
+check("snipe capped at a day of sales (100 of 150 cheap)", silk and silk.qty == 100, silk and silk.qty)
+check("sales data saved for the plan", ns.SalesOf(4306) == 0.5 and select(2, ns.SalesOf(4306)) == 100)
 
 io.write("gear buyout (one press, confirmed by the money leaving)\n")
 q.steps = { { a = "buy", id = 9999, qty = 1, max = 9000, src = "de", use = "de" } }

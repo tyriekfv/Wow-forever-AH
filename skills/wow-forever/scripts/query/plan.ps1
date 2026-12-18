@@ -55,11 +55,18 @@ if ($Draft) {
     $budget = $d.gold - $reserveC
     "DRAFT for $($d.charKey): gold $(Fmt $d.gold), reserve $(Fmt $reserveC), budget $(Fmt $budget)."
     "Prices: TSM saved $(if ($d.db['pricesUpdated']) { LocalT $d.db['pricesUpdated'] } else { 'never' }); market scan $(if ($scan) { LocalT $scan['time'] } else { 'none (no buyouts possible)' })."
+    $st = $d.db['settings']
+    function SetNum($k, $def) { if ($st -and $null -ne $st[$k]) { [double]$st[$k] } else { $def } }
+    $minRate = (SetNum 'minSaleRate' 10) / 100; $minDay = SetNum 'minSoldDay' 1
+    # TSM region sales: sale rate (0-1) and sold per day; $null when TSM had none
+    function Sales($i) { if ($i -and $null -ne $i['saleRate']) { @([double]$i['saleRate'], [double]$i['soldDay']) } }
+    function SellsWell($sv) { $sv -and $sv[0] -ge $minRate -and $sv[1] -ge $minDay }
+    function SalesTxt($sv) { if ($sv) { '{0:0}% sell, {1:0.#}/day' -f ($sv[0] * 100), $sv[1] } else { 'no TSM sales data' } }
     $keep = @{}
     if (Test-Path $Settings) { foreach ($k in @((Get-WfSettings $Settings).keepItems)) { if ($k) { $keep[[string][int]$k] = $true } } }
     $bound = $d.char['bound']
     $bags = $d.char['bags']
-    $posts = @(); $vend = @(); $opts = @(); $rows = @()
+    $posts = @(); $vend = @(); $opts = @(); $rows = @(); $notes = @{}
     foreach ($k in $bags.Keys) {
         $id = [int]$k; $qty = [int]$bags[$k]; $i = Info $d $id
         $name = ItemName $d $id; $vs = VendorSell $d $id
@@ -69,12 +76,15 @@ if ($Draft) {
         $grey = $i -and $null -ne $i['quality'] -and [int]$i['quality'] -eq 0
         $mkt = if ($i -and $i['market']) { [double]$i['market'] } else { 0 }
         $dep = Deposit $d $id $qty
-        $postNet = $mkt * (1 - $cut) * $qty - $dep
+        # a listing that doesn't sell expires and is posted again: expect deposit / sale rate in deposits
+        $sv = Sales $i
+        $expDep = if ($sv) { $dep / [Math]::Max($sv[0], 0.05) } else { $dep }
+        $postNet = $mkt * (1 - $cut) * $qty - $expDep
         if ($mkt -gt 0 -and $postNet -gt $vs * $qty) {
-            $posts += [pscustomobject]@{ id = $id; qty = $qty; market = $mkt; dep = $dep; net = $postNet; name = $name }
+            $posts += [pscustomobject]@{ id = $id; qty = $qty; market = $mkt; dep = $dep; net = $postNet; name = $name; sales = $sv }
         } elseif ($vs -gt 0 -and -not $gear -and -not $grey) {
             $vend += [pscustomobject]@{ id = $id; qty = $qty; total = $vs * $qty }
-            $rows += [pscustomobject]@{ item = $name; qty = $qty; value = Fmt ($vs * $qty); decision = 'sell to merchant (pays more than the AH)' }
+            $rows += [pscustomobject]@{ item = $name; qty = $qty; value = Fmt ($vs * $qty); decision = "sell to merchant (pays more than the AH after cut and expected deposits; $(SalesTxt $sv))" }
         } elseif ($vs -gt 0 -and $grey) {
             $rows += [pscustomobject]@{ item = $name; qty = $qty; value = Fmt ($vs * $qty); decision = 'junk: merchant button sells it' }
         } else {
@@ -97,15 +107,71 @@ if ($Draft) {
                 $q += $n2; $cost += $u * $n2; $gain += ($p.market * (1 - $cut) - $u) * $n2; $top = $u
             }
             if ($q -le 0) { continue }
+            # bought to resell: it must sell, and not more than about a day of region sales
+            if (-not (SellsWell $p.sales)) { $notes[$p.id] = "$q below market: not bought out, $(SalesTxt $p.sales)"; continue }
+            if ($q -gt [Math]::Max(1, [Math]::Floor($p.sales[1]))) { $notes[$p.id] = "$q below market: not bought out, more than a day of sales ($(SalesTxt $p.sales))"; continue }
             $dq = Deposit $d $p.id $q
             $opts += [pscustomobject]@{ id = $p.id; q = $q; cost = $cost + $dq; gain = $gain - $dq; top = $top; market = $p.market; spend = $cost }
         }
     }
-    $buys = @{}; $notes = @{}
+    # deals anywhere in the scan (same rules as the addon's Find deals): snipes to resell at market, disenchant buys,
+    # items a merchant pays more for. Items being posted from the bags are covered by their buyout above.
+    $minProfit = SetNum 'minProfit' 500; if ($minProfit -eq 5000) { $minProfit = 500 }       # old default
+    $vendMin = SetNum 'vendorMinProfit' 50; if ($vendMin -eq 200) { $vendMin = 50 }
+    $minRoi = (SetNum 'minRoi' 15) / 100; $snipePct = (SetNum 'snipePct' 70) / 100; $maxUnit = SetNum 'maxBuyUnit' 0
+    $canDE = [bool]$d.char['canDE']
+    $chk = [ordered]@{ scanned = 0; priced = 0; snipe = 0; de = 0; vendor = 0; deGear = 0; slow = 0 }
+    if ($scan -and $scan['items']) {
+        foreach ($k in $scan['items'].Keys) {
+            $id = [int]$k; $chk.scanned++
+            $i = Info $d $id
+            $mkt = if ($i -and $i['market']) { [double]$i['market'] } else { 0 }
+            if ($mkt -gt 0) { $chk.priced++ }
+            if ($postIds[$id]) { continue }
+            $vs = VendorSell $d $id
+            $dev = if ($i -and $i['de']) { [double]$i['de'] } else { 0 }
+            $q2 = if ($i -and $null -ne $i['quality']) { [int]$i['quality'] } else { -1 }
+            $isGear = $i -and ([int]$i['class'] -in 2, 4)
+            if ($isGear -and $q2 -ge 2 -and $q2 -le 4) { $chk.deGear++ }
+            $uses = @{}
+            if ($vs -gt 0) { $uses.vendor = { param($p) $vs - $p } }
+            if ($canDE -and $isGear -and $q2 -ge 2 -and $q2 -le 4 -and $dev -gt 0) { $uses.de = { param($p) $dev * (1 - $cut) - $p } }
+            $sv = Sales $i
+            if ($mkt -gt 0 -and (SellsWell $sv)) { $uses.snipe = { param($p) if ($p -le $mkt * $snipePct) { $mkt * (1 - $cut) - $p } else { 0 } } }
+            elseif ($mkt -gt 0) { $chk.slow++ }
+            $capDay = if ($sv) { [Math]::Max(1, [Math]::Floor($sv[1])) } else { 0 }
+            $tiers = @(foreach ($m in [regex]::Matches([string]$scan['items'][$k]['ladder'], '(\d+):(\d+)')) { , @([double]$m.Groups[1].Value, [int]$m.Groups[2].Value) })
+            $best = $null
+            foreach ($use in $uses.Keys) {
+                $a = @{ use = $use; q = 0; gain = 0; spend = 0; top = 0 }
+                foreach ($t in $tiers) {
+                    if ($maxUnit -gt 0 -and $t[0] -gt $maxUnit) { break }
+                    $pu = & $uses[$use] $t[0]
+                    if ($pu -le 0) { break }
+                    $n3 = $t[1]
+                    if ($use -eq 'snipe') { if ($a.q -ge $capDay) { break }; $n3 = [Math]::Min($n3, $capDay - $a.q) }   # a day of sales at most
+                    $a.q += $n3; $a.gain += $pu * $n3; $a.spend += $t[0] * $n3; $a.top = $t[0]
+                }
+                if ($use -eq 'snipe') { $a.gain -= Deposit $d $id $a.q }
+                $ok = if ($use -eq 'vendor') { $a.gain -ge $vendMin } else { $a.gain -ge $minProfit -and $a.gain -ge $a.spend * $minRoi }
+                if ($a.q -gt 0 -and $ok -and (-not $best -or $a.gain -gt $best.gain)) { $best = $a }
+            }
+            if ($best) {
+                $chk[$best.use]++
+                $opts += [pscustomobject]@{ id = $id; q = $best.q; cost = $best.spend + $(if ($best.use -eq 'snipe') { Deposit $d $id $best.q } else { 0 });
+                    gain = $best.gain; top = $best.top; market = $mkt; spend = $best.spend; kind = $best.use; name = ItemName $d $id }
+            }
+        }
+    }
+    $buys = @{}; $deals = @(); $dealSkip = 0; $dealSpend = 0; $dealGain = 0
     foreach ($o in @($opts | Sort-Object @{ e = { if ($_.cost -gt 0) { $_.gain / $_.cost } else { 0 } } } -Descending)) {
-        if ($o.gain -le 0) { $notes[$o.id] = "$($o.q) below market: buyout would not pay"; continue }
-        if ($o.cost -gt $budget) { $notes[$o.id] = "$($o.q) below market: buyout $(Fmt $o.spend) does not fit the budget"; continue }
-        $budget -= $o.cost; $buys[$o.id] = $o
+        if (-not $o.kind) {
+            if ($o.gain -le 0) { $notes[$o.id] = "$($o.q) below market: buyout would not pay"; continue }
+            if ($o.cost -gt $budget) { $notes[$o.id] = "$($o.q) below market: buyout $(Fmt $o.spend) does not fit the budget"; continue }
+            $budget -= $o.cost; $buys[$o.id] = $o; continue
+        }
+        if ($o.cost -gt $budget -or $deals.Count -ge 100) { $dealSkip++; continue }
+        $budget -= $o.cost; $deals += $o; $dealSpend += $o.spend; $dealGain += $o.gain
     }
     $drafted = New-Object System.Collections.Generic.List[object]
     foreach ($p in $posts) {
@@ -117,12 +183,34 @@ if ($Draft) {
             $dec = "buy out $($o.q) below market for $(Fmt $o.spend) (gain about $(Fmt $o.gain)), then post all at market"
         } elseif ($notes[$p.id]) { $dec = "post at market ($($notes[$p.id]))" }
         $drafted.Add([pscustomobject][ordered]@{ a = 'post'; id = $p.id; qty = $p.qty; price = [long]$p.market; floor = [long][Math]::Ceiling((VendorSell $d $p.id) / (1 - $cut)); why = "post at market $(Fmt $p.market)" })
-        $rows += [pscustomobject]@{ item = $p.name; qty = $p.qty; value = Fmt ($p.market * $p.qty); decision = $dec }
+        $rows += [pscustomobject]@{ item = $p.name; qty = $p.qty; value = Fmt ($p.market * $p.qty); decision = "$dec [$(SalesTxt $p.sales)]" }
+    }
+    $kindWhy = @{ snipe = 'snipe: resell at market'; de = 'buy to disenchant'; vendor = 'buy to sell to a merchant' }
+    $dealRows = foreach ($o in $deals) {
+        $use = if ($o.kind -eq 'snipe') { 'resell' } else { $o.kind }
+        $step = [ordered]@{ a = 'buy'; id = $o.id; qty = $o.q; max = [long]$o.top; use = $use }
+        if ($use -eq 'resell') { $step.value = [long]$o.market }
+        $step.why = "$($kindWhy[$o.kind]), profit about $(Fmt $o.gain)"
+        $drafted.Add([pscustomobject]$step)
+        [pscustomobject]@{ item = $o.name; qty = $o.q; cost = Fmt $o.spend; profit = Fmt $o.gain; kind = $kindWhy[$o.kind] }
     }
     foreach ($v in $vend) { $drafted.Add([pscustomobject][ordered]@{ a = 'vendor'; id = $v.id; qty = $v.qty; why = "merchant pays $(Fmt $v.total)" }) }
     ''
     'YOUR BAGS:'
     $rows | Out-Rows
+    ''
+    'CHECKED IN THE MARKET SCAN:'
+    if (-not $scan) { '  no market scan saved: no snipes, disenchant or merchant buys could be checked (Scan market, then Save + Reload).' }
+    else {
+        "  $($chk.scanned) item(s) in the scan, $($chk.priced) with a TSM market value."
+        "  snipes (at or below $([int]($snipePct * 100))% of market, resold at market): $($chk.snipe) found; $($chk.slow) item(s) never sniped because they sell slowly or TSM has no sales data (needs $([int]($minRate * 100))% sale rate and $minDay+ sold a day)"
+        if ($canDE) { "  disenchant buys (green-epic gear below its TSM disenchant value): $($chk.de) found of $($chk.deGear) gear item(s)" }
+        else { "  disenchant buys: off - this character can't disenchant ($($chk.deGear) gear item(s) seen)" }
+        "  merchant buys (listed below what a merchant pays): $($chk.vendor) found"
+        "  rules: at least $(Fmt $minProfit) and $([int]($minRoi * 100))% profit per deal (merchant buys: $(Fmt $vendMin)); best profit per gold first, while the budget lasts."
+        "  taken: $($deals.Count) deal(s), spend $(Fmt $dealSpend), profit about $(Fmt $dealGain)$(if ($dealSkip) { "; $dealSkip more did not fit the budget" })."
+    }
+    if ($dealRows) { ''; 'DEALS IN THE PLAN:'; $dealRows | Out-Rows }
     if (-not $Out) { $Out = Join-Path ([IO.Path]::GetTempPath()) 'wf-plan-draft.json' }
     ConvertTo-Json -InputObject ([object[]]$drafted.ToArray()) -Depth 4 | Set-Content $Out -Encoding ASCII
     "DRAFT: $($drafted.Count) step(s) written to $Out; budget left after it $(Fmt $budget)."

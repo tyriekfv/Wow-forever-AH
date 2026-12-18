@@ -99,8 +99,11 @@ ns.MAX_SCANS = 3              -- upper limit of the scansToKeep setting
 local DEFAULTS = {
     trackSellers = false, scansToKeep = 3,
     -- trade queue (Trade.lua); money in copper
-    minProfit = 5000,        -- a snipe / disenchant deal must make at least this much (50s)
-    vendorMinProfit = 200,   -- a below-vendor deal must make at least this much (2s)
+    minProfit = 500,         -- a snipe / disenchant deal must make at least this much (5s) ...
+    minRoi = 15,
+    minSaleRate = 10,        -- resale buys (snipes, buyouts) only for items TSM says sell: sale rate >= this % ...
+    minSoldDay = 1,          -- ... and at least this many sold per day in the region             -- ... and at least this % of what it costs (deals compete by profit per gold anyway)
+    vendorMinProfit = 50,    -- a below-vendor deal must make at least this much (50c; a merchant always pays)
     snipePct = 70,           -- snipe: buy at or below this % of the market value
     maxBuyUnit = 0,          -- never buy a unit above this price (0 = no limit)
     maxDeals = 100,          -- deals queued from one scan (best profit per gold first, while the budget lasts)
@@ -112,6 +115,14 @@ local DEFAULTS = {
 function ns.Settings()
     local s = CraftAdvisorDB.settings
     if type(s) ~= "table" then s = {}; CraftAdvisorDB.settings = s end
+    -- settings saved by older versions kept their old defaults: move those to the new ones once
+    if (s.tradeV or 0) < 2 then
+        if s.minProfit == 5000 then s.minProfit = nil end
+        if s.vendorMinProfit == 200 then s.vendorMinProfit = nil end
+        if s.budgetPct == 25 then s.budgetPct = nil end
+        if s.maxDeals == 30 then s.maxDeals = nil end
+        s.tradeV = 2
+    end
     for k, v in pairs(DEFAULTS) do if s[k] == nil then s[k] = v end end
     if type(s.minimap) ~= "table" then s.minimap = {} end   -- LibDBIcon position / hidden
     return s

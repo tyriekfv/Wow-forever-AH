@@ -522,20 +522,28 @@ QuestieDB.npcData = [[return {
     @"
 CraftAdvisorDB = {
   ["pricesUpdated"] = $now,
-  ["chars"] = { ["Tester-"] = { ["money"] = 1026750, ["bagsScanned"] = $now, ["bags"] = { [2318] = 18, [4306] = 20, [2589] = 5, [2592] = 100, [6948] = 1, [2770] = 4, [4865] = 3 }, ["bound"] = { [6948] = true } } },
+  ["chars"] = { ["Tester-"] = { ["money"] = 1026750, ["bagsScanned"] = $now, ["bags"] = { [2318] = 18, [4306] = 20, [2589] = 5, [2592] = 100, [6948] = 1, [2770] = 4, [4865] = 3 }, ["bound"] = { [6948] = true }, ["canDE"] = true } },
   ["items"] = {
-    [2318] = { ["name"] = "Light Leather", ["market"] = 10000, ["vendorSell"] = 15 },
-    [4306] = { ["name"] = "Silk Cloth", ["market"] = 2000, ["vendorSell"] = 150 },
+    [2318] = { ["name"] = "Light Leather", ["market"] = 10000, ["vendorSell"] = 15, ["saleRate"] = 0.4, ["soldDay"] = 50 },
+    [4306] = { ["name"] = "Silk Cloth", ["market"] = 2000, ["vendorSell"] = 150, ["saleRate"] = 0.5, ["soldDay"] = 100 },
     [2589] = { ["name"] = "Linen Cloth", ["market"] = 12, ["vendorSell"] = 13, ["quality"] = 1, ["class"] = 7 },
-    [2592] = { ["name"] = "Wool Cloth", ["market"] = 6000, ["vendorSell"] = 10, ["quality"] = 1, ["class"] = 7 },
+    [2592] = { ["name"] = "Wool Cloth", ["market"] = 6000, ["vendorSell"] = 10, ["quality"] = 1, ["class"] = 7, ["saleRate"] = 0.3, ["soldDay"] = 500 },
     [6948] = { ["name"] = "Hearthstone", ["quality"] = 1 },
     [2770] = { ["name"] = "Copper Ore", ["market"] = 500, ["vendorSell"] = 5 },
     [4865] = { ["name"] = "Ruined Pelt", ["vendorSell"] = 5, ["quality"] = 0, ["class"] = 15 },
+    [3575] = { ["name"] = "Iron Bar", ["market"] = 5000, ["vendorSell"] = 50, ["quality"] = 1, ["class"] = 7, ["saleRate"] = 0.4, ["soldDay"] = 20 },
+    [9999] = { ["name"] = "Green Sword", ["market"] = 12000, ["de"] = 15000, ["vendorSell"] = 500, ["quality"] = 2, ["class"] = 2 },
+    [2996] = { ["name"] = "Bolt of Linen Cloth", ["vendorSell"] = 40, ["quality"] = 1, ["class"] = 7 },
+    [2447] = { ["name"] = "Peacebloom", ["market"] = 100, ["vendorSell"] = 1, ["quality"] = 1, ["class"] = 7 },
   },
   ["market"] = { ["latest"] = { ["time"] = $now, ["items"] = {
     [2318] = { ["ladder"] = "6500:10,12000:30" },
     [4306] = { ["ladder"] = "1900:500,2100:40" },
     [2592] = { ["ladder"] = "4800:205,6500:50" },
+    [3575] = { ["ladder"] = "2000:10,4900:30" },
+    [9999] = { ["ladder"] = "9000:1,20000:2" },
+    [2996] = { ["ladder"] = "10:20,60:5" },
+    [2447] = { ["ladder"] = "90:20" },
   } } },
   ["gold"] = {
     ["log"] = {
@@ -583,17 +591,25 @@ CraftAdvisorDB = {
     CheckMatch 'draft: budget from gold' $out 'DRAFT for Tester-: gold 102g67s, reserve 0c, budget 102g67s'
     CheckMatch 'draft: leather below market is bought out' $out 'Light Leather\s+18\s+18g00s\s+buy out 10 below market for 6g50s .*then post all at market'
     CheckMatch 'draft: best gain per gold first: wool buyout no longer fits' $out 'Wool Cloth\s+100\s+60g00s\s+post at market \(205 below market: buyout 98g40s does not fit the budget\)'
-    CheckMatch 'draft: silk at 19s resells at 20s minus the cut: no gain, post at market' $out 'Silk Cloth\s+20\s+4g00s\s+post at market \(500 below market: buyout would not pay\)'
+    CheckMatch 'draft: 500 silk below market is more than a day of sales: post at market' $out 'Silk Cloth\s+20\s+4g00s\s+post at market \(500 below market: not bought out, more than a day of sales \(50% sell, 100/day\)\)'
+    CheckMatch 'draft: slow sellers are never sniped' $out '1 found; 2 item\(s\) never sniped because they sell slowly or TSM has no sales data'
+    CheckMatch 'draft: bag rows show the sales' $out 'Light Leather.*\[40% sell, 50/day\]'
     CheckMatch 'draft: merchant pays more: sell to merchant' $out 'Linen Cloth\s+5\s+65c\s+sell to merchant'
     CheckMatch 'draft: soulbound skipped' $out 'Hearthstone\s+1\s+-\s+soulbound: skipped'
     CheckMatch 'draft: keepItems kept' $out 'Copper Ore\s+4\s+-\s+keep \(keepItems\)'
     CheckMatch 'draft: junk left to the merchant button' $out 'Ruined Pelt\s+3\s+15c\s+junk'
     $dr = @(Get-Content $dj -Raw | ConvertFrom-Json)
-    Check 'draft: steps (most profitable post first, vendor last)' (($dr | ForEach-Object { "$($_.a):$($_.id)" }) -join ',') 'post:2592,buy:2318,post:2318,post:4306,vendor:2589'
+    CheckMatch 'draft: checked the whole scan' $out '7 item\(s\) in the scan, 6 with a TSM market value'
+    CheckMatch 'draft: snipes checked' $out 'snipes \(at or below 70% of market, resold at market\): 1 found'
+    CheckMatch 'draft: disenchant checked' $out 'disenchant buys \(green-epic gear below its TSM disenchant value\): 1 found of 1 gear'
+    CheckMatch 'draft: merchant buys checked' $out 'merchant buys \(listed below what a merchant pays\): 1 found'
+    CheckMatch 'draft: deals taken' $out 'taken: 3 deal\(s\), spend 2g92s, profit about 3g32s'
+    CheckMatch 'draft: deal row' $out 'Iron Bar\s+10\s+2g00s\s+2g73s\s+snipe'
+    Check 'draft: steps (posts with buyouts, deals, then merchant)' (($dr | ForEach-Object { "$($_.a):$($_.id)" }) -join ',') 'post:2592,buy:2318,post:2318,post:4306,buy:2996,buy:3575,buy:9999,vendor:2589'
     Check 'draft: buyout max is the dearest tier below market' "$($dr[1].qty) $($dr[1].max) $($dr[1].value)" '10 6500 10000'
     Check 'draft: posts at market, never undercut' "$($dr[0].price) $($dr[2].price) $($dr[3].price)" '6000 10000 2000'
     $out = Run 'query\plan.ps1' @('-Steps', $dj, '-File', $gl, '-AddonDir', $addonDir)
-    CheckMatch 'draft: the draft is a valid plan' $out 'PLAN: 5 step\(s\) written .*vendor 1\)'
+    CheckMatch 'draft: the draft is a valid plan' $out 'PLAN: 8 step\(s\) written .*buy 4, post 3, cancel 0, vendor 1\)'
     CheckMatch 'plan: vendor step written' (Get-Content (Join-Path $addonDir 'Plan.lua') -Raw) '\{ a = "vendor", id = 2589, qty = 5, why = "merchant pays 65c" \}'
 
     $out = Run 'query\gold.ps1' @('-File', $gl, '-Days', '7')

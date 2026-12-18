@@ -21,6 +21,17 @@ end
 
 ns.TsmPrice = TsmPrice   -- also used by Trade.lua (market, historical, disenchant values)
 
+-- how well an item sells, from TSM's region data: sale rate (0-1: share of listings that sell) and units sold per day.
+-- Asked as "x*1000" so the fractions survive TSM's rounding to whole numbers; if TSM already scaled them, undo that.
+function ns.SalesOf(id)
+    if not (ns.HasTSM and ns.HasTSM()) then return end
+    local r, d = TsmPrice("DBRegionSaleRate*1000", id), TsmPrice("DBRegionSoldPerDay*1000", id)
+    if not r then return end
+    r, d = r / 1000, (d or 0) / 1000
+    if r > 1 then r, d = r / 1000, d / 1000 end
+    return math.floor(r * 1000 + 0.5) / 1000, math.floor(d * 100 + 0.5) / 100
+end
+
 -- the price name the price source reports in the status line
 function ns.PriceSourceName()
     if ns.HasTSM() then return "TSM" elseif ns.HasAuctionator() then return "Auctionator" end
@@ -44,6 +55,9 @@ local function CollectItemIDs()
         for _, s in ipairs(q.steps or {}) do if s.id then ids[s.id] = true end end
         for _, k in ipairs({ "resell", "vendor", "de" }) do for id in pairs(q[k] or {}) do ids[id] = true end end
     end
+    -- everything in the last market scan: Claude's plan looks for snipes, disenchant and below-vendor buys there too
+    local m = CraftAdvisorDB.market
+    if m and m.latest and m.latest.items then for id in pairs(m.latest.items) do ids[tonumber(id) or id] = true end end
     return ids
 end
 
@@ -62,6 +76,7 @@ function ns.RefreshPrices()
             e.market = TsmPrice("DBMarket", id)
             e.hist = TsmPrice("DBHistorical", id)
             e.de = TsmPrice("Destroy", id)
+            e.saleRate, e.soldDay = ns.SalesOf(id)   -- region sale rate (0-1) and units sold per day
         elseif api then
             e.ah = api.GetAuctionPriceByItemID(ADDON, id)
             e.ageDays = api.GetAuctionAgeByItemID(ADDON, id)
