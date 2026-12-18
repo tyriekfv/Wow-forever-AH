@@ -1,6 +1,6 @@
 {
   "name": "wow-forever",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "WoW Forever crafting and auction house advisor for Claude Code: CraftAdvisor addon, AH price history, craft profit analysis.",
   "author": { "name": "tyriekfv" },
   "repository": "https://github.com/tyriekfv/Wow-forever-AH",

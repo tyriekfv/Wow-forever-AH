@@ -690,7 +690,7 @@ Prepare = function()
     if not s then
         local parked = NumParked()
         if parked > 0 then return Say(string.format("%d post(s) wait for items in your mailbox. Collect them, come back, press Next.", parked), "idle") end
-        return Say("Queue empty. Find deals, check undercuts, post resale items - or ask Claude for a plan.", "idle")
+        return Say("Queue empty. Scan market (and TSM), Save + Reload, then ask Claude for a plan.", "idle")
     end
     if not ns.ahOpen then return Say("Open the auction house.", "idle") end
     if ns.live.busy or ns.marketBusy then return Say("Wait: a scan is running. Press Next when it is done.", "idle") end
@@ -891,7 +891,7 @@ end
 
 local function CreatePanel()
     local p = CreateFrame("Frame", "CraftAdvisorTradePanel", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    p:SetSize(300, 470)
+    p:SetSize(300, 496)
     if p.SetBackdrop then
         p:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
             tile = true, tileSize = 32, edgeSize = 24, insets = { left = 6, right = 6, top = 6, bottom = 6 } })
@@ -934,17 +934,24 @@ local function CreatePanel()
 
     p.de = SetupDisenchantButton(p)
     p.de:SetPoint("TOPLEFT", resell, "BOTTOMLEFT", 0, -4)
+    -- the whole loop from this panel: scan, then save for Claude
+    local scan = PanelButton(p, "Scan market", 133, function() if ns.RequestMarketScan then ns.RequestMarketScan() end end,
+        "Full auction house scan (the server allows one every 15 min). Deals are found when it finishes. Run your TSM scan too.")
+    scan:SetPoint("TOPLEFT", p.de, "BOTTOMLEFT", 0, -4)
+    local save = PanelButton(p, "Save + Reload", 133, function() if ns.SaveAndReload then ns.SaveAndReload() else ReloadUI() end end,
+        "Writes everything to disk so Claude can read it, then reloads. Then ask Claude for a plan.")
+    save:SetPoint("LEFT", scan, "RIGHT", 6, 0)
 
     local hdr = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    hdr:SetPoint("TOPLEFT", 14, -276); hdr:SetText("Queue")
+    hdr:SetPoint("TOPLEFT", 14, -302); hdr:SetText("Queue")
     p.rows = {}
     for i = 1, LIST_ROWS do
         local r = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        r:SetPoint("TOPLEFT", 14, -278 - i * 18); r:SetWidth(272); r:SetJustifyH("LEFT"); r:SetWordWrap(false)
+        r:SetPoint("TOPLEFT", 14, -304 - i * 18); r:SetWidth(272); r:SetJustifyH("LEFT"); r:SetWordWrap(false)
         p.rows[i] = r
     end
     p.more = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    p.more:SetPoint("TOPLEFT", 14, -282 - (LIST_ROWS + 1) * 18)
+    p.more:SetPoint("TOPLEFT", 14, -308 - (LIST_ROWS + 1) * 18)
     return p
 end
 
