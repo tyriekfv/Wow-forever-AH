@@ -22,7 +22,7 @@ local tsm = { DBMarket = { [2318] = 10000, [4306] = 2000, [9999] = 12000, [10940
 TSM_API = { GetCustomPriceValue = function(src, s) local id = tonumber(s:match("%d+")); return tsm[src] and tsm[src][id] end }
 
 -- a plan Claude wrote
-CraftAdvisorPlan = { made = 1799999000, note = "test plan", steps = {
+CraftAdvisorPlan = { made = 1799999000, note = "test plan", budget = 500000, steps = {
     { a = "buy", id = 2318, qty = 20, max = 6000, use = "resell", value = 10000, why = "cheap leather" },
     { a = "bogus", id = 1 },
 } }
@@ -44,6 +44,7 @@ io.write("commodity buy (two presses: start, confirm)\n")
 M.listings[2318] = { { 5000, 8 }, { 5500, 6, own = true }, { 5900, 10 }, { 7000, 50 } }
 M.Fire("AUCTION_HOUSE_SHOW"); M.Run(5)
 check("budget is 25% of gold", ns.budget == 250000, ns.budget)
+check("plan budget loaded from the plan", q.planBudget == 500000, q.planBudget)
 check("buy: ready, own listing ignored, stops at max", ns.trade.phase == "ready" and ns.trade.text:find("BUY 18 x Light Leather"), ns.trade.text)
 local n0 = #M.calls
 check("nothing protected was called before the press", n0 == 0, n0)
@@ -59,7 +60,7 @@ M.Fire("COMMODITY_PURCHASE_SUCCEEDED"); M.Run(0.1)
 check("bought: plan step has 2 left", q.steps[1] and q.steps[1].qty == 2, q.steps[1] and q.steps[1].qty)
 check("bought for resale: a post step was queued", q.steps[2] and q.steps[2].a == "post" and q.steps[2].id == 2318 and q.steps[2].qty == 18)
 check("cost basis recorded", q.cost[2318] and q.cost[2318].qty == 18 and q.cost[2318].paid == 98100)
-check("spent counted against the budget", ns.spent == 98100, ns.spent)
+check("spent counted against the plan budget, not the deals budget", q.planSpent == 98100 and ns.spent == 0, q.planSpent)
 local last = CraftAdvisorDB.gold.log[#CraftAdvisorDB.gold.log]
 check("ledger: the money change is tagged as a plan buy at the AH", last.d == -98100 and last.ctx == "ah" and last.tag == "plan" and last.id == 2318)
 
@@ -75,24 +76,56 @@ M.Run(5)
 check("nothing at or below max now: step dropped", #q.steps == 1 and q.steps[1].a == "post", #q.steps)
 check("the resale post waits for the mailbox instead of being dropped", ns.trade.text:find("wait for items in your mailbox"), ns.trade.text)
 
-io.write("posting (undercut by 1c, floor from cost basis)\n")
+io.write("posting at market: cheaper listings bought out first when that pays\n")
 M.bags[0][1] = { 2318, 18 }   -- taken from the mailbox
 M.listings[2318] = { { 6500, 10 }, { 6400, 3, own = true } }
 ns.TradeNext(); M.Run(5)
-check("post ready at 1c under the cheapest other listing", ns.trade.text:find("POST 18 x Light Leather") and ns.trade.text:find("6499"), ns.trade.text)
+check("10 below market (1g) by others: a buyout step comes first", q.steps[1].a == "buy" and q.steps[1].src == "clear" and q.steps[1].qty == 10 and q.steps[1].max == 6500, q.steps[1].src)
+check("buyout ready", ns.trade.phase == "ready" and ns.trade.text:find("BUY 10 x Light Leather"), ns.trade.text)
+ns.TradeNext(); M.Fire("COMMODITY_PRICE_UPDATED", 6500, 65000); M.Run(0.1); ns.TradeNext()
+check("buyout confirmed", M.Last()[1] == "ConfirmCommoditiesPurchase" and M.Last()[3] == 10)
+M.SetMoney(M.money - 65000)
+M.listings[2318] = { { 6400, 3, own = true } }
+M.Fire("COMMODITY_PURCHASE_SUCCEEDED"); M.Run(5)
+check("the buyout used the deals budget", ns.spent == 65000, ns.spent)
+check("post ready at the market price, not undercut", ns.trade.text:find("POST 18 x Light Leather") and ns.trade.text:find("market 10000"), ns.trade.text)
 ns.TradeNext()
 local c = M.Last()
-check("PostCommodity with 18 at 6499, 24 h", c[1] == "PostCommodity" and c[5] == 18 and c[6] == 6499 and c[4] == 2, c[1])
+check("PostCommodity with 18 at 1g, 24 h", c[1] == "PostCommodity" and c[5] == 18 and c[6] == 10000 and c[4] == 2, c[1])
 M.bags[0][1] = nil
 M.Fire("AUCTION_HOUSE_AUCTION_CREATED", 555); M.Run(1)
-check("posted: step removed, resale count cleared", #q.steps == 0 and q.resell[2318] == nil, #q.steps)
+check("posted: the 10 bought out wait in the mail to be posted", #q.steps == 1 and q.steps[1].qty == 10 and ns.trade.text:find("mailbox"), #q.steps)
+q.steps = {}
 
-io.write("floor protects against a troll listing\n")
+io.write("buyout not feasible: post at market anyway\n")
 M.bags[0][2] = { 4306, 20 }
-table.insert(q.steps, { a = "post", id = 4306, qty = 20, src = "plan" })
+table.insert(q.steps, { a = "post", id = 4306, qty = 20, src = "resell" })
+M.listings[4306] = { { 1900, 500 }, { 2100, 40 } }   -- 500 x 19s = 95g, more than the budget left
+ns.TradePrepare(); M.Run(5)
+check("too expensive to buy out: post at market 20s, with the reason", ns.trade.text:find("POST 20 x Silk Cloth") and ns.trade.text:find("market 2000")
+    and ns.trade.text:find("not bought out: buying them costs"), ns.trade.text)
+check("no buy step added", #q.steps == 1 and q.steps[1].a == "post")
 M.listings[4306] = { { 1, 1 }, { 2100, 40 } }
 ns.TradePrepare(); M.Run(5)
-check("1c listing is below 60% of market: kept, not posted", #q.steps == 0 and M.Printed("below your floor"))
+check("a 1c troll listing is bought out, not followed down", q.steps[1].a == "buy" and q.steps[1].max == 1, q.steps[1].a)
+q.steps = {}; M.bags[0][2] = nil
+
+io.write("the plan can always be completed: its later buys are reserved\n")
+q.planBudget, q.planSpent = 100000, 0
+M.bags[0][2] = { 4306, 20 }
+q.steps = { { a = "post", id = 4306, qty = 20, src = "plan", plan = true },
+            { a = "buy", id = 2318, qty = 8, max = 10000, src = "plan", plan = true, use = "keep" } }   -- reserves 80000
+M.listings[4306] = { { 1500, 30 }, { 2100, 40 } }   -- buyout would cost 45000 > 100000 - 80000
+ns.TradePrepare(); M.Run(5)
+check("buyout would eat the money a later plan buy needs: post at market instead", ns.trade.text:find("POST 20 x Silk Cloth") and ns.trade.text:find("only"), ns.trade.text)
+q.steps = { { a = "buy", id = 4306, qty = 30, max = 1500, src = "snipe", use = "resell" },
+            { a = "buy", id = 2318, qty = 8, max = 10000, src = "plan", plan = true, use = "keep" } }
+local savedBudget = ns.budget; ns.budget = 1000000; ns.spent = 0
+M.money = 100000
+ns.TradePrepare(); M.Run(5)
+check("a deal cannot spend gold the plan needs either", ns.trade.text:find("Over budget"), ns.trade.text)
+ns.budget = savedBudget; M.money = 1000000 - 98100 - 65000
+q.steps = {}; M.bags[0][2] = nil; q.planBudget = 0
 
 io.write("deals from the market scan\n")
 M.spells[13262] = true   -- can disenchant
@@ -132,19 +165,25 @@ ns.TradePrepare(); M.Run(5)
 check("over budget: no action offered", ns.trade.phase == "idle" and ns.trade.text:find("Over budget"), ns.trade.text)
 ns.spent = 0
 
-io.write("undercut check and cancel\n")
-M.owned = { { 801, 4306, 20, 3000 } }
+io.write("checking my auctions\n")
+M.owned = { { 801, 4306, 20, 3000 } }   -- 30s each, market is 20s
 M.listings[4306] = { { 2500, 10 }, { 3000, 20, own = true } }
 q.steps = {}
 ns.CheckUndercuts(); M.Run(10)
-check("undercut auction queued to cancel", q.steps[1] and q.steps[1].a == "cancel" and q.steps[1].auction == 801, q.steps[1] and q.steps[1].a)
+check("own auction above market: cancel queued", q.steps[1] and q.steps[1].a == "cancel" and q.steps[1].auction == 801, q.steps[1] and q.steps[1].a)
 M.Run(3)
 check("cancel ready", ns.trade.phase == "ready" and ns.trade.text:find("CANCEL"), ns.trade.text)
 ns.TradeNext()
 check("CancelAuction 801", M.Last()[1] == "CancelAuction" and M.Last()[2] == 801)
 M.owned = {}
 M.Fire("AUCTION_CANCELED", 801); M.Run(0.5)
-check("cancelled: repost queued", q.steps[1] and q.steps[1].a == "post" and q.steps[1].id == 4306 and q.steps[1].qty == 20)
+check("cancelled: repost at market queued", q.steps[1] and q.steps[1].a == "post" and q.steps[1].qty == 20 and q.steps[1].price == 2000, q.steps[1] and q.steps[1].price)
+q.steps = {}
+M.owned = { { 802, 4306, 20, 2000 } }   -- at market
+M.listings[4306] = { { 1800, 5 }, { 2000, 20, own = true } }
+ns.CheckUndercuts(); M.Run(10)
+check("own auction at market, 5 cheaper: buy them out, no cancel", #q.steps == 1 and q.steps[1].a == "buy" and q.steps[1].qty == 5 and q.steps[1].max == 1800, q.steps[1] and q.steps[1].a)
+q.steps = {}; M.owned = {}
 
 io.write("vendor flips at a merchant\n")
 M.Fire("AUCTION_HOUSE_CLOSED")
@@ -159,7 +198,7 @@ last = CraftAdvisorDB.gold.log[#CraftAdvisorDB.gold.log]
 check("ledger: vendor income recorded", last.d == 520 and last.ctx == "vendor")
 M.Fire("MERCHANT_CLOSED")
 local inc, out = ns.GoldToday()
-check("today's totals", inc == 520 and out == 98100 + 8800, inc .. "/" .. out)
+check("today's totals", inc == 520 and out == 98100 + 65000 + 8800, inc .. "/" .. out)
 
 io.write("no protected call happens outside a press\n")
 local before = #M.calls

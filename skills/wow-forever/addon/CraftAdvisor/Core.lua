@@ -107,7 +107,6 @@ local DEFAULTS = {
     budgetPct = 25,          -- spend at most this % of your gold per AH visit ...
     budget = 0,              -- ... or this fixed amount when above 0
     postDuration = 2,        -- 1 = 12 h, 2 = 24 h, 3 = 48 h
-    minPostPct = 60,         -- never post below this % of the market value
 }
 
 function ns.Settings()

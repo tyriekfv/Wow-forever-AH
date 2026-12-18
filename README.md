@@ -64,6 +64,7 @@ Open the AH: the **CraftAdvisor Trade** panel appears next to it.
 1. **Scan:** a TSM scan, then CraftAdvisor **Scan market**. Deals are found automatically: snipes, disenchant buys (if you know Disenchant) and items cheaper than a merchant pays.
 2. **Optional:** Save + Reload, ask Claude for a plan, then `/reload`. The plan joins the queue.
 3. **Press Next (or your bound key) once per action.** Every press does one thing (buy, post or cancel) after checking the live listing against the step's price limit. WoW allows only one AH action per click; the addon never acts by itself.
+   Nothing is ever undercut: items are posted at the market price. If others list below market, they are bought out first when reselling them at market pays and fits your gold; otherwise your items go up at market anyway. Claude's plans are checked against your gold so they can always be completed in full.
 4. Bought items arrive by mail. Take them, come back, and their post steps continue. Sell vendor flips with the button at a merchant; disenchant with the panel's Disenchant button.
 
 Bind a key: Key Bindings → AddOns → CraftAdvisor. Gold earned and spent is tracked in game; `/ca gold` shows today, and Claude's `gold.ps1` shows the full report.

@@ -81,18 +81,21 @@ Errors print one `ERROR:` line. An unresolved name is listed under "not resolved
 
 The user trades with the **CraftAdvisor Trade panel** next to the AH window. Every press of **Next** (or its key binding) does **one** AH action (buy, post or cancel) after a live check of the listing. The game allows nothing else: never promise "one click does everything".
 
+**Selling rule (decided with the user 2026-12-18): never undercut.** Everything is posted at the market price (TSM market value, or the plan's `price`). When other players list below that price, either **buy them all out and then post at market** (if feasible), or **post at market anyway**. Feasible = every unit below market can be bought (gear: one per auction), reselling them all at market still gains after the 5% cut, and the whole buyout fits the budget. The game re-checks this live before every post.
+
 What fills the queue:
-- **in game, without Claude:** "Find deals" (runs by itself after every Scan market): snipes (at or below `snipePct`% of the TSM market value, resold afterwards), disenchant buys (gear below its TSM disenchant value; only if the character knows Disenchant), below-vendor buys. "Check undercuts" queues cancel + repost of own undercut auctions. "Post resale items" queues what was bought to resell, plus enchanting mats.
-- **from Claude: a plan.** Write the steps as JSON and run `& "$q\plan.ps1" -Steps <file.json> -Note "<one line>"`; the user does `/reload` and presses Next. Step format and fields are at the top of `plan.ps1`. Rules for plans:
-  - every `buy` has a `max` unit price you would still be happy with; `use` = `resell` (needs `value` = price to post at), `vendor`, `de` or `keep`;
-  - every `post` has a `floor` (lowest acceptable unit price; the addon also never posts below cost + AH cut, the vendor price, or `minPostPct`% of market). `price` is used only when nobody else lists it; otherwise it undercuts the cheapest other listing by 1c;
-  - keep total buys within what the user can spare (`gold.ps1` shows gold; the panel also stops at the per-visit budget, `budgetPct` / `budget` settings);
-  - crafting is on hold until the user has gold for it: plans are buy / sell / snipe / disenchant / vendor only.
+- **in game, without Claude:** "Find deals" (runs by itself after every Scan market): snipes (at or below `snipePct`% of the TSM market value, resold at market), disenchant buys (gear below its TSM disenchant value; only if the character knows Disenchant), below-vendor buys. "Check my auctions": cheaper listings below market are bought out when feasible; own auctions more than 5% above market are cancelled and reposted at market. "Post resale items" queues what was bought to resell, plus enchanting mats.
+- **from Claude: a plan that can be completed in full.**
+  1. `& "$q\plan.ps1" -Draft [-Reserve 10g]` reads the user's gold, bags, TSM prices and the last scan, applies the selling rule to every bag item with a TSM market value, and writes a draft JSON (printed: item, qty, market, decision). Snipes / disenchant / vendor deals are left to "Find deals" in game.
+  2. Review the draft with the user's goals: drop what they keep (gear, consumables, mats for later crafting); add buys you are sure of.
+  3. `& "$q\plan.ps1" -Steps <file.json> -Note "<one line>" [-Reserve 10g]`. It **refuses a plan whose buys (at max) plus estimated deposits exceed the character's gold minus the reserve**, so a written plan can always be completed. The plan's budget is the gold minus the reserve; in game, the money the plan's remaining buys need is reserved from deals and buyouts.
+  4. The user does `/reload` and presses Next.
+  Step format is at the top of `plan.ps1`: `buy` needs `max` and `use` (`resell` also needs `value`); `post` has `price` (= market, the price it is posted at), `floor`, and `clear: false` to never buy out for it. Crafting is on hold until the user has gold for it.
 - Bought items arrive **by mail**; their post steps wait "(in mail)" until the user takes them.
 
 **Gold:** `& "$q\gold.ps1" [-Days 7]` shows gold now, earned / spent per day, by kind (snipe / disenchant / vendor-flip / plan buys, AH deposits, mail = AH sales, merchants, other), and what the queue bought but hasn't sold yet (with average price paid). The ledger is in game since addon 1.6.0 and reaches disk on Reload.
 
-Settings (CraftAdvisorDB.settings, defaults in Core.lua): `minProfit` 50s, `vendorMinProfit` 2s, `snipePct` 70, `maxBuyUnit` 0 (no cap), `maxDeals` 30, `budgetPct` 25 (or `budget` copper), `postDuration` 2 (24 h), `minPostPct` 60.
+Settings (CraftAdvisorDB.settings, defaults in Core.lua): `minProfit` 50s, `vendorMinProfit` 2s, `snipePct` 70, `maxBuyUnit` 0 (no cap), `maxDeals` 30, `budgetPct` 25 (or `budget` copper) for deals per AH visit, `postDuration` 2 (24 h).
 
 ## Never
 - Never present the sales estimate as exact counts: it is "≈ N sold" (only `certain` is exact, for commodities).

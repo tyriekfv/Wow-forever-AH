@@ -10,10 +10,13 @@
 --   snipe    listings far below market value in the last market scan (resold afterwards)
 --   de       gear cheaper than its disenchant value (TSM "Destroy"), if this character can disenchant
 --   vendor   listings cheaper than a merchant pays for them
---   undercut own auctions someone listed cheaper (cancel, then repost)
+--   undercut own auctions priced above market (cancel, then repost at market)
+--   clear    buyouts of other players' listings below market, before a post (when feasible)
 --   resell   items bought through the queue (and enchanting mats) to post
+-- Nothing is ever undercut: posts go up at the market price. Listings below market are bought out first when
+-- reselling them at market pays and the cost fits the budget; otherwise the post goes up at market anyway.
 -- Before every action the item is searched live and the action is offered only if the live listing
--- still meets the step's limit (buy: at or below max; post: not below the floor).
+-- still meets the step's limit (buy: at or below max; post: market not below the floor).
 local _, ns = ...
 local AH_CUT = ns.AH_CUT
 local Settings = ns.Settings
@@ -228,7 +231,26 @@ local function Drop(step, why)
     PrepareSoon()
 end
 
-local function BudgetLeft() return math.max(0, ns.budget - ns.spent) end
+-- money the plan's own buy steps still need: nothing else may spend it, so the plan can always be completed
+local function PlanReserved()
+    local r = 0
+    for _, s in ipairs(Q().steps) do
+        if s.plan and s.a == "buy" and s.src == "plan" then r = r + (s.max or 0) * (s.qty or 0) end
+    end
+    return r
+end
+-- what a buy step may spend now. Plan buys: the plan's budget (checked against your gold by plan.ps1).
+-- Buyouts a plan post needs: the plan budget minus what its later buys need. Everything else (deals):
+-- the per-visit budget, minus what the plan needs.
+local function BudgetLeft(step)
+    local q = Q()
+    if step and step.plan then
+        local left = (q.planBudget or 0) - (q.planSpent or 0)
+        if step.src ~= "plan" then left = left - PlanReserved() end
+        return math.max(0, math.min(left, GetMoney()))
+    end
+    return math.max(0, math.min(ns.budget - ns.spent, GetMoney() - PlanReserved()))
+end
 
 -- an action ran out of time without a server answer: check the step again
 local function ArmTimeout(p)
@@ -243,7 +265,7 @@ end
 
 local function Bought(step, n, paid)
     local q, id = Q(), step.id
-    ns.spent = ns.spent + paid
+    if step.plan then q.planSpent = (q.planSpent or 0) + paid else ns.spent = ns.spent + paid end
     local c = q.cost[id] or { qty = 0, paid = 0 }
     c.qty, c.paid = c.qty + n, c.paid + paid
     q.cost[id] = c
@@ -278,7 +300,7 @@ local function PrepareBuy(s, res)
             if n >= s.qty then break end
         end
         if n == 0 then return Drop(s, "none at or below " .. Money(s.max) .. " now (cheapest " .. (rows[1] and Money(rows[1][1]) or "none") .. ")") end
-        if cost > BudgetLeft() then return Say("Over budget: " .. Money(cost) .. " needed, " .. Money(BudgetLeft()) .. " left. Skip it or raise the budget.", "idle") end
+        if cost > BudgetLeft(s) then return Say("Over budget: " .. Money(cost) .. " needed, " .. Money(BudgetLeft(s)) .. " left. Skip it or raise the budget.", "idle") end
         Ready(string.format("BUY %d x %s\nfor %s (%s each, max %s)", n, Name(s.id), Money(cost), Money(cost / n), Money(s.max)), function()
             ns.LedgerTag(s.src, s.id, 30)
             T.pending = { kind = "quote", step = s, n = n }
@@ -293,7 +315,7 @@ local function PrepareBuy(s, res)
             if r[2] == 1 and r[3] then pick = r; break end   -- one item per auction (gear); stacks of gear-type items are skipped
         end
         if not pick then return Drop(s, "no single listing at or below " .. Money(s.max) .. " now (cheapest " .. (rows[1] and Money(rows[1][1]) or "none") .. ")") end
-        if pick[1] > BudgetLeft() then return Say("Over budget: " .. Money(pick[1]) .. " needed, " .. Money(BudgetLeft()) .. " left. Skip it or raise the budget.", "idle") end
+        if pick[1] > BudgetLeft(s) then return Say("Over budget: " .. Money(pick[1]) .. " needed, " .. Money(BudgetLeft(s)) .. " left. Skip it or raise the budget.", "idle") end
         Ready(string.format("BUY %s\nfor %s (max %s)", Name(s.id), Money(pick[1]), Money(s.max)), function()
             ns.LedgerTag(s.src, s.id)
             T.pending = { kind = "itembuy", step = s, price = pick[1] }
@@ -333,26 +355,56 @@ end
 ---------------------------------------------------------------------------
 local function Duration() local d = tonumber(Settings().postDuration) or 2; return math.max(1, math.min(3, d)) end
 
+-- Other players' listings below the market price: one buy step that clears them all, or nil and why not.
+-- Worth it when every one can be bought (gear: one item per auction), reselling them all at market still pays
+-- after the AH cut, and the whole cost fits the budget.
+local function ClearStep(id, rows, market, isCommodity, plan)
+    local qty, cost, gain, top = 0, 0, 0, 0
+    for _, r in ipairs(rows) do
+        if r[1] >= market then break end
+        if not isCommodity and (r[2] ~= 1 or not r[3]) then return nil, "some are stacks that cannot be bought one by one", 0 end
+        qty, cost, top = qty + r[2], cost + r[1] * r[2], r[1]
+        gain = gain + (market * (1 - AH_CUT) - r[1]) * r[2]
+    end
+    if qty == 0 then return nil, nil, 0 end
+    local step = { a = "buy", id = id, qty = qty, max = top, use = "resell", value = market, src = "clear", plan = plan,
+        why = string.format("buy out %d below market %s (cost %s, resale gain %s)", qty, Money(market), Money(cost), Money(gain)) }
+    if gain < 0 then return nil, string.format("reselling them at market would lose %s", Money(-gain)), qty end
+    if cost > BudgetLeft(step) then return nil, string.format("buying them costs %s, only %s available", Money(cost), Money(BudgetLeft(step))), qty end
+    return step, nil, qty
+end
+
+local function IndexOf(step)
+    for i, s in ipairs(Q().steps) do if s == step then return i end end
+end
+
 local function PreparePost(s, res)
     local inBags = BagCount(s.id)
     if inBags == 0 then return Drop(s, "not in your bags (bought or cancelled items arrive by mail)") end
-    local low = res.rows[1] and res.rows[1][1]
+    -- the price is the market: the plan's price, else TSM market value (else the scan median). Never undercut.
+    local market = s.price or ns.ValueOf(s.id)
+    if not market then return Drop(s, "no market value known (TSM has none, and no scan median)") end
+    market = math.floor(market)
     local floor = Floor(s.id, s.floor)
-    -- never follow a troll / mistake listing down: at least minPostPct of the market value
-    local value = ns.ValueOf(s.id)
-    if value then floor = math.max(floor, math.floor(value * (tonumber(Settings().minPostPct) or 60) / 100)) end
-    local price
-    if low then price = low - 1 else price = s.price or ns.ValueOf(s.id) end
-    if not price then return Drop(s, "no price known and nobody else is selling it") end
-    if price < floor then
-        return Drop(s, string.format("cheapest on the AH is %s, below your floor %s: kept", Money(low), Money(floor)))
+    if market < floor then return Drop(s, string.format("market %s is below your floor %s: kept", Money(market), Money(floor))) end
+    local note = ""
+    local clear, why, below = ClearStep(s.id, res.rows, market, res.commodity, s.plan)
+    if clear and s.clear ~= false and (s.clears or 0) < 2 then
+        s.clears = (s.clears or 0) + 1   -- at most twice per post: new cheap listings could otherwise keep it buying
+        table.insert(Q().steps, IndexOf(s) or 1, clear)
+        Note(string.format("%s: %d listed below market - buying them out first, then posting at %s.", Name(s.id), below, Money(market)))
+        return PrepareSoon(0)
+    elseif below > 0 then
+        note = string.format("\n%d listed below market by others; not bought out: %s.", below,
+            s.clear == false and "the plan says not to" or (s.clears or 0) >= 2 and "already bought out twice" or why)
     end
+    local price = market
     local dur = Duration()
     if res.commodity then
         local n = math.min(s.qty, inBags)
         local okD, dep = pcall(C_AuctionHouse.CalculateCommodityDeposit, s.id, dur, n)
-        Ready(string.format("POST %d x %s\nat %s each (%s total, deposit %s)%s", n, Name(s.id), Money(price), Money(price * n),
-            okD and Money(dep) or "?", low and "" or "\nnobody else is selling it"), function()
+        Ready(string.format("POST %d x %s\nat market %s each (%s total, deposit %s)%s", n, Name(s.id), Money(price), Money(price * n),
+            okD and Money(dep) or "?", note), function()
             local slot = Slots(s.id)[1]
             if not slot then return Prepare() end
             local loc = ItemLocation:CreateFromBagAndSlot(slot[1], slot[2])
@@ -364,7 +416,7 @@ local function PreparePost(s, res)
         end)
     else
         -- gear and other non-commodities: one item per auction, one per press
-        Ready(string.format("POST %s\nat %s%s", Name(s.id), Money(price), low and "" or "\nnobody else is selling it"), function()
+        Ready(string.format("POST %s\nat market %s%s", Name(s.id), Money(price), note), function()
             local slot = Slots(s.id)[1]
             if not slot then return Prepare() end
             local loc = ItemLocation:CreateFromBagAndSlot(slot[1], slot[2])
@@ -436,7 +488,8 @@ local function Cancelled(auctionID)
     PrepareSoon(0.8)
 end
 
--- search every item of an active own auction; add a cancel step where someone else is cheaper
+-- search every item of an active own auction. Someone cheaper than you and below market: buy them out if that
+-- pays and fits the budget (your auction stays). Your own auction above market (> 5%): cancel it and repost at market.
 function ns.CheckUndercuts()
     if not ns.ahOpen then return print("CraftAdvisor: open the auction house first") end
     if T.phase == "job" or ns.live.busy or ns.marketBusy then return print("CraftAdvisor: wait until the current check / scan is done") end
@@ -452,28 +505,36 @@ function ns.CheckUndercuts()
             table.insert(byItem[a[2]], a)
         end
         if #items == 0 then Note("no active auctions of yours."); T.phase = "idle"; return Prepare() end
-        local steps, added, i = Q().steps, 0, 0
-        for j = #steps, 1, -1 do if steps[j].src == "undercut" and steps[j].a == "cancel" then table.remove(steps, j) end end
+        local steps, cancels, clears, kept, i = Q().steps, 0, 0, 0, 0
+        for j = #steps, 1, -1 do
+            local st = steps[j]
+            if (st.src == "undercut" and st.a == "cancel") or (st.src == "clear" and not st.plan and j > 1) then table.remove(steps, j) end
+        end
         local function nextItem()
             i = i + 1
             local id = items[i]
             if not id or not ns.ahOpen then
                 T.phase = "idle"
-                Note(string.format("undercut check: %d auction(s) to cancel and repost.", added))
+                Note(string.format("my auctions: %d buyout(s) of cheaper listings, %d above market to cancel and repost, %d left as they are.", clears, cancels, kept))
                 return Prepare()
             end
             Say(string.format("Checking your auctions %d/%d: %s", i, #items, Name(id)), "job")
             Search(id, function(res)
+                local market = ns.ValueOf(id)
                 local low = res and res.rows[1] and res.rows[1][1]
-                if low then
+                if res and market then
+                    local myLow = nil
                     for _, a in ipairs(byItem[id]) do
                         local unit = a[4]
-                        -- worth a cancel only when clearly undercut and the auction is worth more than a little
-                        if unit and low < unit * 0.97 and unit * a[3] >= 10000 and low - 1 >= Floor(id) then
-                            table.insert(steps, { a = "cancel", id = id, auction = a[1], qty = 1, price = unit, src = "undercut",
-                                why = string.format("undercut: cheapest now %s", Money(low)) })
-                            added = added + 1
-                        end
+                        if unit and unit > market * 1.05 and unit * a[3] >= 10000 then
+                            table.insert(steps, { a = "cancel", id = id, auction = a[1], qty = 1, price = math.floor(market), src = "undercut",
+                                why = string.format("your price %s is above market %s: repost at market", Money(unit), Money(market)) })
+                            cancels = cancels + 1
+                        elseif unit then myLow = math.min(myLow or unit, unit) end
+                    end
+                    if myLow and low and low < myLow then
+                        local clear = ClearStep(id, res.rows, math.min(myLow, math.floor(market)), res.commodity, false)
+                        if clear then table.insert(steps, clear); clears = clears + 1 else kept = kept + 1 end
                     end
                 end
                 nextItem()
@@ -583,20 +644,23 @@ local function ImportPlan()
     if type(p) ~= "table" or type(p.steps) ~= "table" or not p.made then return end
     local q = Q()
     if q.planMade == p.made then return end
-    for j = #q.steps, 1, -1 do if q.steps[j].src == "plan" then table.remove(q.steps, j) end end
+    for j = #q.steps, 1, -1 do if q.steps[j].plan then table.remove(q.steps, j) end end
     local added, pos = 0, 1
     for _, st in ipairs(p.steps) do
         local a, id, qty = st.a, tonumber(st.id), tonumber(st.qty) or 1
         local ok = id and qty > 0 and ((a == "buy" and tonumber(st.max)) or a == "post" or a == "cancel")
         if ok then
             table.insert(q.steps, pos, { a = a, id = id, qty = qty, max = tonumber(st.max), price = tonumber(st.price), floor = tonumber(st.floor),
-                use = st.use or (a == "buy" and "keep" or nil), value = tonumber(st.value), src = "plan", why = st.why })
+                use = st.use or (a == "buy" and "keep" or nil), value = tonumber(st.value), src = "plan", plan = true,
+                clear = st.clear, why = st.why })
             pos, added = pos + 1, added + 1
         end
     end
     q.planMade = p.made
-    print(string.format("|cff33ff99CraftAdvisor|r plan from %s loaded: %d step(s)%s.", date("%d.%m %H:%M", p.made), added,
-        p.note and (" - " .. p.note) or ""))
+    q.planBudget, q.planSpent = tonumber(p.budget) or 0, 0
+    print(string.format("|cff33ff99CraftAdvisor|r plan from %s loaded: %d step(s), budget %s%s.", date("%d.%m %H:%M", p.made), added,
+        Money(q.planBudget), p.note and (" - " .. p.note) or ""))
+    if q.planBudget > GetMoney() then print("|cffff4444CraftAdvisor|r you have less gold than the plan was made for - it may not complete.") end
 end
 
 ---------------------------------------------------------------------------
@@ -775,8 +839,9 @@ local function CreatePanel()
     local deals = PanelButton(p, "Find deals", 133, function() ns.FindDeals() end,
         "Snipes, disenchant buys and below-vendor items in your last market scan (Scan market first). TSM values when TSM has them.")
     deals:SetPoint("TOPLEFT", 14, -194)
-    local under = PanelButton(p, "Check undercuts", 133, function() ns.CheckUndercuts() end,
-        "Searches each item you have listed; queues a cancel (and repost) where someone is clearly cheaper.")
+    local under = PanelButton(p, "Check my auctions", 133, function() ns.CheckUndercuts() end,
+        "Searches each item you have listed. Cheaper listings below market are bought out when reselling them pays and it fits the budget; " ..
+        "your auctions priced above market are cancelled and reposted at market. Nothing is ever undercut.")
     under:SetPoint("LEFT", deals, "RIGHT", 6, 0)
     local resell = PanelButton(p, "Post resale items", 133, function() ns.QueueResell() end,
         "Queues a post for everything you bought to resell, and for enchanting materials in your bags.")
@@ -810,7 +875,10 @@ end
 function ns.TradeRefresh()
     if not (panel and panel:IsShown()) then return end
     local inc, out = ns.GoldToday()
-    panel.gold:SetText(string.format("Gold %s   budget left %s\nToday: +%s / -%s  (net %s%s)", Money(GetMoney()), Money(BudgetLeft()),
+    local q = Q()
+    local planLeft = (q.planBudget or 0) - (q.planSpent or 0)
+    panel.gold:SetText(string.format("Gold %s   deals budget %s%s\nToday: +%s / -%s  (net %s%s)", Money(GetMoney()), Money(BudgetLeft()),
+        PlanReserved() > 0 and ("   plan " .. Money(math.max(0, planLeft))) or "",
         Money(inc), Money(out), inc - out < 0 and "-" or "", Money(math.abs(inc - out))))
     local s = Current()
     panel.action:SetText((s and s.why and T.phase ~= "job") and (T.text .. "\n|cffaaaaaa" .. s.why .. "|r") or T.text)

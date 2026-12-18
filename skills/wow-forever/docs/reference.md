@@ -49,10 +49,10 @@ CraftAdvisorDB = {
     last = { [char] = money at logout },
   },
   queue = {  -- Trade.lua (1.6.0): the trade queue
-    steps = { { a = buy|post|cancel, id, qty, max?, price?, floor?, use? = resell|vendor|de|keep, value?, src = plan|snipe|de|vendor|undercut|resell, why?, auction?, mail? } },
+    steps = { { a = buy|post|cancel, id, qty, max?, price?, floor?, use? = resell|vendor|de|keep, value?, src = plan|snipe|de|vendor|undercut|resell|clear, plan?, clear?, clears?, why?, auction?, mail? } },
     resell = { [id] = qty }, vendor = { [id] = qty }, de = { [id] = qty },   -- bought through the queue, not sold / used yet
     cost = { [id] = { qty, paid } },   -- cost basis of everything bought through the queue
-    planMade = <made of the last imported Plan.lua>,
+    planMade = <made of the last imported Plan.lua>, planBudget, planSpent,   -- the plan's budget (gold - reserve when written) and what it spent
   },
   addonVersion = "1.2.0", addonLoaded = <unix>,   -- build the game loaded (check-addon.ps1)
 }
