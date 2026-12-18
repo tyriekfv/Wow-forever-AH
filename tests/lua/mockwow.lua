@@ -99,20 +99,28 @@ Enum = { AuctionHouseSortOrder = { Price = 0 }, AuctionStatus = { Active = 0, So
 -- auction house: listings[id] = { { unit, qty, auctionID?, own? } }; M.calls records protected calls
 M.listings, M.calls, M.owned = {}, {}, {}
 local function call(name, ...) table.insert(M.calls, { name, ... }) end
+M.Search = function(key) M.lastSearch = key.itemID; table.insert(M.searches, key.itemID)
+        C_Timer.After(0.2, function() M.Fire(M.items[key.itemID].commodity and "COMMODITY_SEARCH_RESULTS_UPDATED" or "ITEM_SEARCH_RESULTS_UPDATED",
+            M.items[key.itemID].commodity and key.itemID or key) end) end
+-- like the game: only the sell search finds gear with an ending
+M.Found = function(key)
+    local out = {}
+    for _, l in ipairs(M.listings[key.itemID] or {}) do if M.sell or not l.link then out[#out + 1] = l end end
+    return out
+end
 C_AuctionHouse = {
     MakeItemKey = function(id) return { itemID = id } end,
     GetItemKeyInfo = function() return {} end,
     IsThrottledMessageSystemReady = function() return true end,
-    SendSearchQuery = function(key) M.lastSearch = key.itemID; table.insert(M.searches, key.itemID)
-        C_Timer.After(0.2, function() M.Fire(M.items[key.itemID].commodity and "COMMODITY_SEARCH_RESULTS_UPDATED" or "ITEM_SEARCH_RESULTS_UPDATED",
-            M.items[key.itemID].commodity and key.itemID or key) end) end,
+    SendSellSearchQuery = function(key, sorts, own) assert(key.itemLevel == 0 and key.itemSuffix == 0, "sell search key"); M.sell = true; M.Search(key) end,
+    SendSearchQuery = function(key) M.sell = false; M.Search(key) end,
+    GetNumItemSearchResults = function(key) return #M.Found(key) end,
+    GetItemSearchResultInfo = function(key, i) local l = M.Found(key)[i]; return { buyoutAmount = l[1], quantity = l[2], auctionID = l[3], containsOwnerItem = l.own, itemLink = l.link } end,
     HasSearchResults = function() return true end,
     HasFullCommoditySearchResults = function() return true end,
     HasFullItemSearchResults = function() return true end,
     GetNumCommoditySearchResults = function(id) return #(M.listings[id] or {}) end,
-    GetNumItemSearchResults = function(key) return #(M.listings[key.itemID] or {}) end,
     GetCommoditySearchResultInfo = function(id, i) local l = M.listings[id][i]; return { unitPrice = l[1], quantity = l[2], numOwnerItems = l.own and l[2] or 0 } end,
-    GetItemSearchResultInfo = function(key, i) local l = M.listings[key.itemID][i]; return { buyoutAmount = l[1], quantity = l[2], auctionID = l[3], containsOwnerItem = l.own, itemLink = l.link } end,
     StartCommoditiesPurchase = function(id, n) call("StartCommoditiesPurchase", id, n) end,
     ConfirmCommoditiesPurchase = function(id, n) call("ConfirmCommoditiesPurchase", id, n) end,
     CancelCommoditiesPurchase = function() call("CancelCommoditiesPurchase") end,

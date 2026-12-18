@@ -169,7 +169,9 @@ local ORDER = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder
 
 local function Search(id, cb)
     local AH = C_AuctionHouse
-    local c = { id = id, key = AH.MakeItemKey(id), started = GetTime(), tries = 0 }
+    local c = { id = id, key = AH.MakeItemKey(id), started = GetTime(), tries = 0, gear = ns.IsGear(id) }
+    -- gear: a normal search finds only the plain item. The sell search with level and suffix 0 finds every ending of it
+    if c.gear then c.key.itemLevel, c.key.itemSuffix = 0, 0 end
     S.cur = c
     c.finish = function(res, err) if S.cur == c then S.cur = nil; cb(res, err) end end
     local function gate(fn)
@@ -197,7 +199,9 @@ local function Search(id, cb)
         gate(function()
             c.sent = true
             local try = c.tries
-            AH.SendSearchQuery(c.key, { { sortOrder = ORDER, reverseSort = false } }, false)
+            -- true: our own auctions get their own rows, so they never hide other players' at the same price
+            local query = c.gear and not c.again and AH.SendSellSearchQuery or AH.SendSearchQuery
+            query(c.key, { { sortOrder = ORDER, reverseSort = false } }, true)
             C_Timer.After(SEARCH_TIMEOUT, function() if S.cur == c and c.tries == try and not c.got then c.retry() end end)
         end)
     end
@@ -220,6 +224,11 @@ local function OnSearchResults(isCommodity, ref)
     local full = isCommodity and AH.HasFullCommoditySearchResults(id) or (not isCommodity and AH.HasFullItemSearchResults(c.key))
     local n = (isCommodity and AH.GetNumCommoditySearchResults(id) or AH.GetNumItemSearchResults(c.key)) or 0
     if not has or (not full and n == 0) then return c.retry() end
+    -- an empty list can come right after a purchase: look once more before saying there are none (gear: with the normal search)
+    if not isCommodity and n == 0 and not c.again then
+        c.again, c.sent = true, false
+        return C_Timer.After(0.5, c.send)
+    end
     local rows = {}
     for i = 1, n do
         if isCommodity then
@@ -229,7 +238,8 @@ local function OnSearchResults(isCommodity, ref)
                 if qty > 0 then table.insert(rows, { r.unitPrice, qty }) end
             end
         else
-            -- non-commodity: buyoutAmount is per unit (see LiveScan.lua); rows without a buyout are bid-only
+            -- non-commodity: a row is `quantity` identical auctions of one item each; buyoutAmount is the price of ONE, and
+            -- auctionID is one of them (TSM reads it the same way). Rows without a buyout are bid-only
             local r = AH.GetItemSearchResultInfo(c.key, i)
             if r and r.buyoutAmount and r.buyoutAmount > 0 and (r.quantity or 0) > 0 and not r.containsOwnerItem then
                 table.insert(rows, { r.buyoutAmount, r.quantity, r.auctionID, ns.EndingOf(r.itemLink) or "" })
@@ -244,7 +254,7 @@ end
 -- the listings with one ending, and their unit prices
 local function WithEnding(rows, var)
     local out, prices = {}, {}
-    for _, r in ipairs(rows) do if r[4] == var then table.insert(out, r); table.insert(prices, r[1]) end end
+    for _, r in ipairs(rows) do if r[4] == var then table.insert(out, r); for _ = 1, math.min(r[2], 50) do table.insert(prices, r[1]) end end end
     return out, prices
 end
 local function HasEndings(rows)
@@ -370,9 +380,9 @@ local function PrepareBuy(s, res)
         local pick
         for _, r in ipairs(rows) do
             if r[1] > s.max then break end
-            if r[2] == 1 and r[3] then pick = r; break end   -- one item per auction (gear); stacks of gear-type items are skipped
+            if r[3] then pick = r; break end   -- one auction per press; the next press searches again
         end
-        if not pick then return Drop(s, "no single listing at or below " .. Money(s.max) .. " now (cheapest " .. (rows[1] and Money(rows[1][1]) or "none") .. ")") end
+        if not pick then return Drop(s, "no listing at or below " .. Money(s.max) .. " now (cheapest " .. (rows[1] and Money(rows[1][1]) or "none") .. ")") end
         if pick[1] > BudgetLeft(s) then return Say("Over budget: " .. Money(pick[1]) .. " needed, " .. Money(BudgetLeft(s)) .. " left. Skip it or raise the budget.", "idle") end
         Ready(string.format("BUY %s\nfor %s (max %s)", StepName(s), Money(pick[1]), Money(s.max)), function()
             ns.LedgerTag(s.src, s.id)
@@ -422,7 +432,7 @@ local function ClearStep(id, rows, market, isCommodity, plan, var)
     local real = var and market or ns.ResaleValue(id, market)   -- TSM's sale average is a blend of all endings
     for _, r in ipairs(rows) do
         if r[1] >= market then break end
-        if not isCommodity and (r[2] ~= 1 or not r[3]) then return nil, "some are stacks that cannot be bought one by one", 0 end
+        if not isCommodity and not r[3] then return nil, "some cannot be bought one by one", 0 end
         qty, cost, top = qty + r[2], cost + r[1] * r[2], r[1]
         gain = gain + (real * (1 - AH_CUT) - r[1]) * r[2]
     end
@@ -469,9 +479,9 @@ local function PreparePost(s, res)
     if inBags == 0 then return Drop(s, "not in your bags (bought or cancelled items arrive by mail)") end
     -- the price is the market: the plan's price, else TSM market value (else the scan median). Never undercut.
     -- gear with an ending: what others ask for that very ending, never the blended value of the item
-    local market
+    local market, asked
     if s.var then
-        market = ns.EndingValue(s.id, s.var, prices)
+        market, asked = ns.EndingValue(s.id, s.var, prices)
         if not market then return Drop(s, "too few listings with this ending to know its price: kept in your bags") end
         s.price = math.floor(market)
     else market = s.price or ns.ValueOf(s.id) end
@@ -479,7 +489,7 @@ local function PreparePost(s, res)
     market = math.floor(market)
     local floor = Floor(s.id, s.floor)
     if market < floor then return Drop(s, string.format("market %s is below your floor %s: kept", Money(market), Money(floor))) end
-    local note = ""
+    local note = asked and string.format("\nothers ask %s, but that is over %sx its average sale price", Money(asked), ns.ENDING_MAX) or ""
     local clear, why, below = ClearStep(s.id, rows, market, res.commodity, s.plan, s.var)
     if clear and s.clear ~= false and (s.clears or 0) < 2 then
         s.clears = (s.clears or 0) + 1   -- at most twice per post: new cheap listings could otherwise keep it buying
@@ -487,7 +497,7 @@ local function PreparePost(s, res)
         Note(string.format("%s: %d listed below market - buying them out first, then posting at %s.", StepName(s), below, Money(market)))
         return PrepareSoon(0)
     elseif below > 0 then
-        note = string.format("\n%d listed below market by others; not bought out: %s.", below,
+        note = note .. string.format("\n%d listed below market by others; not bought out: %s.", below,
             s.clear == false and "the plan says not to" or (s.clears or 0) >= 2 and "already bought out twice" or why)
     end
     local price = market

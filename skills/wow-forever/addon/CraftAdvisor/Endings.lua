@@ -11,7 +11,8 @@ local _, ns = ...
 ns.MAX_SAME_ENDING = 5        -- never hold more than this many of one item with one ending (bags + auctions)
 local DAY = 86400
 local KEEP_DAYS = 30          -- a price not seen for this long is forgotten
-local JOKE = 4                -- a deal never counts on more than this many times the base item's average sale price
+ns.ENDING_MAX = 2.5           -- an ending is worth at most this many times the base item's average sale price: what others
+                              -- ask is no proof that anyone pays it (decided with the user 2026-12-18; may post below their asks)
 local VENDOR_X = 2            -- a deal costs at most this many times what a merchant pays back: that caps the loss
 
 -- endings worth buying, by armor type (armor subclass: 1 cloth, 2 leather, 3 mail)
@@ -97,13 +98,23 @@ local function Trusted(id, prices)
     return v, k
 end
 
--- the market price of an item with this ending: the listings given (live), else the last scans. nil = not known
+local function Cap(id, v)
+    local avg = ns.HasTSM() and ns.TsmPrice("DBRegionSaleAvg", id) or ns.ValueOf(id)
+    return avg and avg > 0 and math.min(v, math.floor(avg * ns.ENDING_MAX)) or v
+end
+
+-- the market price of an item with this ending: the listings given (live), else the last scans, capped (ENDING_MAX).
+-- nil = not known. Second value: what others ask, when that is above the cap
 function ns.EndingValue(id, key, prices)
     local v = prices and Trusted(id, prices)
-    if v then return v end
-    local e = Saved().seen[id]
-    e = e and e[key]
-    if e and time() - (e.t or 0) < KEEP_DAYS * DAY then return e.v end
+    if not v then
+        local e = Saved().seen[id]
+        e = e and e[key]
+        if e and time() - (e.t or 0) < KEEP_DAYS * DAY then v = e.v end
+    end
+    if not v then return nil end
+    local capped = Cap(id, v)
+    return capped, capped < v and v or nil
 end
 
 local function Prices(ladder)
@@ -157,9 +168,7 @@ function ns.EndingDeals(scan, minProfit, minRoi, sells)
                 if good[ns.EndingName(key) or ""] and #prices >= 3 then value, k = Trusted(id, prices) end
                 if value and k > 0 then
                     value = math.min(value, ns.EndingValue(id, key) or value)
-                    local avg = ns.HasTSM() and ns.TsmPrice("DBRegionSaleAvg", id)
-                    if avg then value = math.min(value, avg * JOKE) end
-                    value = math.floor(value)
+                    value = math.floor(Cap(id, value))
                     local most = math.min(k, ns.MAX_SAME_ENDING - Held(id, key), math.max(1, math.floor(perDay or 1)))
                     local net = value * (1 - ns.AH_CUT) - vendor * 0.3   -- about one deposit
                     local qty, cost, top = 0, 0, 0
@@ -171,7 +180,7 @@ function ns.EndingDeals(scan, minProfit, minRoi, sells)
                     local profit = net * qty - cost
                     if qty > 0 and profit >= minProfit and profit >= cost * minRoi then
                         table.insert(deals, { a = "buy", id = id, var = key, qty = qty, max = top, src = "ending", use = "resell", value = value,
-                            profit = profit, cost = cost, why = string.format("good ending: others ask %s, a merchant pays %s back, profit about %s",
+                            profit = profit, cost = cost, why = string.format("good ending: worth about %s, a merchant pays %s back, profit about %s",
                                 ns.Money(value), ns.Money(vendor), ns.Money(profit)) })
                     end
                 end

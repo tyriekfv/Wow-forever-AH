@@ -205,10 +205,10 @@ io.write("gear buyout (one press, confirmed by the money leaving)\n")
 q.steps = { { a = "buy", id = 9999, qty = 1, max = 9000, src = "de", use = "de" } }
 M.listings[9999] = { { 8000, 2, 70 }, { 8800, 1, 71 }, { 8500, 1, 72, own = true } }
 ns.TradePrepare(); M.Run(5)
-check("stack rows and own listings skipped, 88s listing offered", ns.trade.text:find("BUY Green Sword") and ns.trade.text:find("8800"), ns.trade.text)
+check("cheapest auction offered, one of a row of two", ns.trade.text:find("BUY Green Sword") and ns.trade.text:find("8000"), ns.trade.text)
 ns.TradeNext()
-check("PlaceBid on auction 71 for its buyout", M.Last()[1] == "PlaceBid" and M.Last()[2] == 71 and M.Last()[3] == 8800)
-M.SetMoney(M.money - 8800); M.Run(1)
+check("PlaceBid on that auction for the price of one", M.Last()[1] == "PlaceBid" and M.Last()[2] == 70 and M.Last()[3] == 8000)
+M.SetMoney(M.money - 8000); M.Run(1)
 check("bought for disenchanting", q.de[9999] == 1 and #q.steps == 0)
 
 io.write("budget\n")
@@ -254,7 +254,7 @@ last = CraftAdvisorDB.gold.log[#CraftAdvisorDB.gold.log]
 check("ledger: vendor income recorded", last.d == 520 and last.ctx == "vendor")
 M.Fire("MERCHANT_CLOSED")
 local inc, out = ns.GoldToday()
-check("today's totals", inc == 520 and out == 98100 + 65000 + 8800, inc .. "/" .. out)
+check("today's totals", inc == 520 and out == 98100 + 65000 + 8000, inc .. "/" .. out)
 
 io.write("mailbox: collect all\n")
 local m0 = M.money
@@ -282,7 +282,7 @@ M.items[7001] = { name = "Ring Gloves", sell = 300, classID = 4, sub = 3, qualit
 M.items[7002] = { name = "Soft Pants", sell = 300, classID = 4, sub = 2, quality = 2 }     -- leather
 tsm.DBMarket[7001], tsm.DBMarket[7002] = 2500, 2000                                        -- blended values
 tsm.DBRegionSaleAvg = tsm.DBRegionSaleAvg or {}
-tsm.DBRegionSaleAvg[7001], tsm.DBRegionSaleAvg[7002] = 2500, 2000
+tsm.DBRegionSaleAvg[7001], tsm.DBRegionSaleAvg[7002] = 4000, 2000
 tsm.DBRegionSaleRate[7001], tsm.DBRegionSaleRate[7002] = 0.5, 0.5
 tsm.DBRegionSoldPerDay[7001], tsm.DBRegionSoldPerDay[7002] = 6, 6
 local BEAR, WHALE, TIGER = "12001", "12002", "12003"
@@ -343,7 +343,33 @@ ns.FindDeals(true)
 local again = false
 for _, s in ipairs(q.steps) do if s.src == "ending" then again = true end end
 check("five of one ending held: no more bought", not again)
-M.owned = {}; M.listings[7001], M.listings[7002] = nil, nil
+M.owned = {}
+-- as on 2026-12-18: 3 identical auctions in one row, our own apart
+M.items[7003] = { name = "Some Writ", sell = 1, classID = 0, quality = 3 }
+ns.spent = 0
+M.listings[7003] = { { 49, 3, 731 }, { 1049, 1, 732 } }
+Only({ a = "buy", id = 7003, qty = 2, max = 49, use = "resell", value = 844, src = "snipe" })
+ns.TradeNext()
+check("grouped identical auctions: buys one at the price of one", M.Last()[1] == "PlaceBid" and M.Last()[2] == 731 and M.Last()[3] == 49, tostring(ns.trade.text) .. "|" .. tostring(ns.trade.phase) .. "|" .. tostring(ns.ahOpen))
+M.SetMoney(M.money - 49); M.listings[7003] = {}; M.Run(0.9); M.listings[7003] = { { 49, 2, 733 }, { 1049, 1, 732 } }; M.Run(8)
+ns.TradeNext()
+check("grouped: the second one too, also when the list was empty for a moment", M.Last()[2] == 733, M.Last()[2])
+M.SetMoney(M.money - 49); M.Run(5); M.listings[7003] = nil
+M.listings[7001] = { { 350, 1, 741, link = bear }, { 9000, 3, 742, link = bear } }
+Only({ a = "buy", id = 7001, var = BEAR, qty = 1, max = 350, use = "resell", value = 9000, src = "ending" })
+ns.TradeNext()
+check("gear: every ending is searched, three grouped ones count as three", M.Last()[2] == 741, M.Last()[2])
+ns.TradeClear(); M.Run(5)
+-- as on 2026-12-18: others ask 4.4 times the average sale price
+tsm.DBRegionSaleAvg[7001] = 2000
+M.bags[3][1] = { 7001, 1, false, bear }
+M.listings[7001] = { { 9000, 3, 751, link = bear } }
+Only({ a = "post", id = 7001, var = BEAR, qty = 1, price = 9000, src = "resell" })
+check("limit: the window says why it is below the others", (ns.trade.text or ""):find("others ask") ~= nil, ns.trade.text)
+ns.TradeNext()
+check("limit: posted at 2.5 times the average sale, not at 90s", M.Last()[1] == "PostItem" and M.Last()[6] == 5000, M.Last()[6])
+M.bags[3][1] = nil; M.Fire("AUCTION_HOUSE_AUCTION_CREATED"); M.Run(5); ns.TradeClear(); M.Run(5)
+M.listings[7001], M.listings[7002] = nil, nil
 ns.TradeClear(); M.Run(5)
 
 io.write("auction house window\n")
