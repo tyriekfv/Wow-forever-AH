@@ -82,7 +82,7 @@ CheckMatch 'draft: budget from gold' $out 'DRAFT for Tester-: gold 102g67s, rese
 CheckMatch 'draft: leather below market is bought out' $out 'Light Leather\s+18\s+18g00s\s+buy out 10 below market for 6g50s .*then post all at market'
 CheckMatch 'draft: best gain per gold first: wool buyout no longer fits' $out 'Wool Cloth\s+100\s+60g00s\s+post at market \(205 below market: buyout 98g40s does not fit the budget\)'
 CheckMatch 'draft: 500 silk below market is more than a day of sales: post at market' $out 'Silk Cloth\s+20\s+4g00s\s+post at market \(500 below market: not bought out, more than a day of sales \(50% sell, 100/day\)\)'
-CheckMatch 'draft: slow sellers are never sniped' $out '1 found; 2 item\(s\) never sniped because they sell slowly or TSM has no sales data'
+CheckMatch 'draft: slow sellers are never sniped' $out '1 found; 1 item\(s\) never sniped because they sell slowly or TSM has no sales data'
 CheckMatch 'draft: bag rows show the sales' $out 'Light Leather.*\[40% sell, 50/day\]'
 CheckMatch 'draft: merchant pays more: sell to merchant' $out 'Linen Cloth\s+5\s+65c\s+sell to merchant'
 CheckMatch 'draft: soulbound skipped' $out 'Hearthstone\s+1\s+-\s+soulbound: skipped'
@@ -97,6 +97,26 @@ CheckMatch 'draft: merchant buys checked' $out 'merchant buys \(listed below wha
 CheckMatch 'draft: deals taken' $out 'taken: 3 deal\(s\), spend 2g92s, profit about 3g32s'
 CheckMatch 'draft: deal row' $out 'Iron Bar\s+10\s+2g00s\s+2g73s\s+snipe'
 Check 'draft: steps (posts with buyouts, deals, then merchant)' (($dr | ForEach-Object { "$($_.a):$($_.id)" }) -join ',') 'post:2592,buy:2318,post:2318,post:4306,buy:2996,buy:3575,buy:9999,vendor:2589'
+# gear with random endings: a scan of addon 1.11.0, with one cheap "of the Bear" found by the addon
+CheckMatch 'draft: an older scan says nothing about endings' $out 'good endings: not checked, this scan was made by an addon older than 1\.11\.0'
+$gl2 = Join-Path $tmp 'trade-endings.lua'; $dj2 = Join-Path $tmp 'draft-endings.json'
+$txt = [IO.File]::ReadAllText($gl)
+$txt = $txt.Replace('["latest"] = {', '["latest"] = { ["ends"] = { ["gear"] = 40, ["read"] = 39 }, ["endingDeals"] = { { ["id"] = 7001, ["var"] = "12001", ["qty"] = 1, ["max"] = 350, ["value"] = 9000, ["profit"] = 8110, ["cost"] = 350, ["a"] = "buy" } },')
+$txt = $txt.Replace('[2447] = { ["ladder"] = "90:20" },', '[2447] = { ["ladder"] = "90:20" }, [7001] = { ["ladder"] = "350:1,9000:3", ["v"] = { ["12001"] = "350:1,9000:3" } },')
+$txt = $txt.Replace('[2447] = { ["name"]', '[7001] = { ["name"] = "Ring Gloves", ["market"] = 2500, ["vendorSell"] = 300, ["quality"] = 2, ["class"] = 4, ["saleRate"] = 0.5, ["soldDay"] = 6 }, [2447] = { ["name"]')
+$txt = $txt.Replace('  ["pricesUpdated"]', '  ["endings"] = { ["names"] = { ["12001"] = "of the Bear" } }, ["pricesUpdated"]')
+[IO.File]::WriteAllText($gl2, $txt)
+$out2 = Run 'query\plan.ps1' @('-Draft', '-File', $gl2, '-Out', $dj2, '-Settings', $ks)
+CheckMatch 'draft: endings read and the good one found' $out2 "good endings .*: 1 found; endings read for 39 of 40 gear listings"
+CheckMatch 'draft: the good ending is a deal, by its full name' $out2 'Ring Gloves of the Bear\s+1\s+3s50c\s+81s10c\s+good ending'
+CheckMatch 'draft: not sniped at the blended value as well' $out2 'resold at market\): 1 found'
+$e2 = Get-Content $dj2 -Raw | ConvertFrom-Json; $e2 = @(@($e2) | Where-Object { $_.id -eq 7001 })
+Check 'draft: the step names the ending' "$($e2.Count) $($e2[0].var) $($e2[0].max) $($e2[0].use)" '1 12001 350 resell'
+$out2 = Run 'query\plan.ps1' @('-Steps', $dj2, '-File', $gl2, '-Settings', $ks, '-AddonDir', $addonDir)
+CheckMatch 'plan: the ending reaches the addon' (Get-Content (Join-Path $addonDir 'Plan.lua') -Raw) 'id = 7001, qty = 1, var = "12001", max = 350'
+'[ { "a": "post", "id": 7001, "qty": 1, "var": "x\" }" } ]' | Set-Content $pj -Encoding ASCII
+$out2 = Run 'query\plan.ps1' @('-Steps', $pj, '-File', $gl2, '-Settings', $ks, '-AddonDir', $addonDir)
+CheckMatch 'plan: a bad ending key is refused' $out2 'is not an ending key'
 Check 'draft: buyout max is the dearest tier below market' "$($dr[1].qty) $($dr[1].max) $($dr[1].value)" '10 6500 10000'
 Check 'draft: posts at market, never undercut' "$($dr[0].price) $($dr[2].price) $($dr[3].price)" '6000 10000 2000'
 $out = Run 'query\plan.ps1' @('-Steps', $dj, '-File', $gl, '-Settings', $ks, '-AddonDir', $addonDir)

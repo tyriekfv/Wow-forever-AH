@@ -6,6 +6,8 @@
 # plan.json = array of steps, in the order they should run. Money in copper or "1g20s".
 #   { "a": "buy",    "id": 2318, "qty": 20, "max": 6000, "use": "resell|vendor|de|keep", "value": 10000, "why": "..." }
 #   { "a": "post",   "id": 4306, "qty": 20, "price": 2100, "floor": 1500, "clear": true, "why": "..." }
+#        var = the ending of gear ("of the Bear") as the addon's key (Endings.lua), on buy and post steps. Gear with an ending is
+#        always priced in game by its ending, whatever price says.
 #        price = the market price to post at (never undercut). In game, other players' listings below it are bought out
 #        first when reselling them at that price pays and it fits the plan's budget (clear: false = never); else it posts at price.
 #   { "a": "cancel", "id": 4306, "qty": 1, "why": "..." }   own active auctions of the item
@@ -105,6 +107,7 @@ if ($Draft) {
     if ($scan -and $scan['items']) {
         foreach ($p in $postIds.Values) {
             $e = $scan['items'][[string]$p.id]; if (-not $e) { continue }
+            if ($e['v']) { $notes[$p.id] = 'priced in game by its ending'; continue }   # listings of other endings say nothing
             $q = 0; $cost = 0; $gain = 0; $top = 0
             $real = RealValue (Info $d $p.id) $p.market
             foreach ($m in [regex]::Matches([string]$e['ladder'], '(\d+):(\d+)')) {
@@ -152,7 +155,10 @@ if ($Draft) {
             if ($canDE -and $isGear -and $q2 -ge 2 -and $q2 -le 4 -and $dev -gt 0) { $uses.de = { param($p) $dev * (1 - $cut) - $p } }
             $sv = Sales $i
             $real = RealValue $i $mkt
-            if ($mkt -gt 0 -and (SellsWell $sv)) { $uses.snipe = { param($p) if ($p -le $real * $snipePct) { $real * (1 - $cut) - $p } else { 0 } } }
+            # gear with random endings: the market value is a blend of all endings, so no snipe by it (the addon finds good endings)
+            $blended = $scan['items'][$k]['v'] -or (-not $scan['ends'] -and $isGear -and $q2 -eq 2)
+            if ($blended) { }
+            elseif ($mkt -gt 0 -and (SellsWell $sv)) { $uses.snipe = { param($p) if ($p -le $real * $snipePct) { $real * (1 - $cut) - $p } else { 0 } } }
             elseif ($mkt -gt 0) { $chk.slow++ }
             $capDay = if ($sv) { [Math]::Max(1, [Math]::Floor($sv[1])) } else { 0 }
             $tiers = @(foreach ($m in [regex]::Matches([string]$scan['items'][$k]['ladder'], '(\d+):(\d+)')) { , @([double]$m.Groups[1].Value, [int]$m.Groups[2].Value) })
@@ -184,6 +190,18 @@ if ($Draft) {
             }
         }
     }
+    # gear with a good ending listed far below the others with that ending: found by the addon right after the scan
+    $endings = 0
+    if ($scan -and $scan['endingDeals']) {
+        foreach ($e in @($scan['endingDeals'].Values)) {
+            if (-not $e['id'] -or -not $e['var']) { continue }
+            $endings++
+            $id = [int]$e['id']; $q = [int]$e['qty']; $dq = Deposit $d $id $q
+            $end = if ($d.db['endings'] -and $d.db['endings']['names']) { $d.db['endings']['names'][[string]$e['var']] }
+            $opts += [pscustomobject]@{ id = $id; q = $q; cost = [double]$e['cost'] + $dq; need = [double]$e['max'] * $q + $dq; gain = [double]$e['profit'];
+                top = [double]$e['max']; market = [double]$e['value']; spend = [double]$e['cost']; kind = 'ending'; name = "$(ItemName $d $id) $end".Trim(); var = [string]$e['var'] }
+        }
+    }
     # .cost = what the listings cost; .need = what must be free for it, every unit at the step's max: -Steps and the game
     # reserve that much, so the budget has to count it too or the finished plan would be refused
     $buys = @{}; $deals = @(); $dealSkip = 0; $dealSpend = 0; $dealGain = 0
@@ -208,10 +226,11 @@ if ($Draft) {
         $drafted.Add([pscustomobject][ordered]@{ a = 'post'; id = $p.id; qty = $p.qty; price = [long]$p.market; floor = [long][Math]::Ceiling((VendorSell $d $p.id) / (1 - $cut)); why = "post at market $(Fmt $p.market)" })
         $rows += [pscustomobject]@{ item = $p.name; qty = $p.qty; value = Fmt ($p.market * $p.qty); decision = "$dec [$(SalesTxt $p.sales)]" }
     }
-    $kindWhy = @{ snipe = 'snipe: resell at market'; de = 'buy to disenchant'; vendor = 'buy to sell to a merchant' }
+    $kindWhy = @{ ending = 'good ending listed cheap: resell'; snipe = 'snipe: resell at market'; de = 'buy to disenchant'; vendor = 'buy to sell to a merchant' }
     $dealRows = foreach ($o in $deals) {
-        $use = if ($o.kind -eq 'snipe') { 'resell' } else { $o.kind }
+        $use = if ($o.kind -in 'snipe', 'ending') { 'resell' } else { $o.kind }
         $step = [ordered]@{ a = 'buy'; id = $o.id; qty = $o.q; max = [long]$o.top; use = $use }
+        if ($o.kind -eq 'ending') { $step.var = $o.var }
         if ($use -eq 'resell') { $step.value = [long]$o.market }
         $step.why = "$($kindWhy[$o.kind]), profit about $(Fmt $o.gain)"
         $drafted.Add([pscustomobject]$step)
@@ -229,6 +248,8 @@ if ($Draft) {
         "  snipes (at or below $([int]($snipePct * 100))% of market, resold at market): $($chk.snipe) found; $($chk.slow) item(s) never sniped because they sell slowly or TSM has no sales data (needs $([int]($minRate * 100))% sale rate and $minDay+ sold a day); $($chk.wall) look cheap but more than a day of sales is listed below market"
         if ($canDE) { "  disenchant buys (green-epic gear below its TSM disenchant value): $($chk.de) found of $($chk.deGear) gear item(s)" }
         else { "  disenchant buys: off - this character can't disenchant ($($chk.deGear) gear item(s) seen)" }
+        if ($scan['ends']) { "  good endings (gear like 'of the Bear' listed far below the same item with the same ending): $endings found; endings read for $($scan['ends']['read']) of $($scan['ends']['gear']) gear listings" }
+        else { '  good endings: not checked, this scan was made by an addon older than 1.11.0 (Scan market again)' }
         "  merchant buys (listed below what a merchant pays): $($chk.vendor) found"
         "  rules: at least $(Fmt $minProfit) and $([int]($minRoi * 100))% profit per deal (merchant buys: $(Fmt $vendMin)); best profit per gold first, while the budget lasts."
         "  taken: $($deals.Count) deal(s), spend $(Fmt $dealSpend), profit about $(Fmt $dealGain)$(if ($dealSkip) { "; $dealSkip more did not fit the budget" })."
@@ -272,6 +293,10 @@ foreach ($s in $list) {
     if ($id -le 0) { throw "step ${n}: id is missing" }
     if ($qty -le 0) { throw "step ${n}: qty must be above 0" }
     $f = @("a = `"$a`"", "id = $id", "qty = $qty")
+    if ($null -ne $s.var) {
+        if ([string]$s.var -notmatch '^(s?-?\d+(\+\d+)*)?$') { throw "step ${n}: var '$($s.var)' is not an ending key" }
+        $f += "var = $(LuaStr $s.var)"
+    }
     if ($a -eq 'buy') {
         $max = Money $s.max 'max'
         $f += "max = $max"; $spend += $max * $qty

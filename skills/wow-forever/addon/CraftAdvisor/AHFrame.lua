@@ -21,7 +21,7 @@ local C = {
     odd = { 1, 1, 1, 0.03 }, even = { 1, 1, 1, 0 }, now = { 0.20, 0.80, 0.50, 0.16 },
 }
 local KIND = { buy = "|cff5fd38dBuy|r", post = "|cffffd100Post|r", cancel = "|cffff8a65Cancel|r" }
-local SRC = { plan = "Claude's plan", snipe = "snipe", de = "disenchant", vendor = "to merchant", undercut = "my auctions", clear = "buyout", resell = "resale" }
+local SRC = { plan = "Claude's plan", snipe = "snipe", ending = "good ending", de = "disenchant", vendor = "to merchant", undercut = "my auctions", clear = "buyout", resell = "resale" }
 
 local win, opener
 local page = "queue"
@@ -178,7 +178,7 @@ local function Profit(s)
     if s.a ~= "buy" then return nil end
     if s.profit then return s.profit end
     if s.use == "resell" and s.value and s.max then
-        return ((ns.ResaleValue(s.id, s.value) or s.value) * (1 - ns.AH_CUT) - s.max) * (s.qty or 1)
+        return ((not s.var and ns.ResaleValue(s.id, s.value) or s.value) * (1 - ns.AH_CUT) - s.max) * (s.qty or 1)
     end
 end
 
@@ -216,7 +216,7 @@ local function CreateQueuePage(w)
         local c = r.cells
         local price = s.a == "buy" and s.max or s.price
         c[1]:SetText(KIND[s.a] or s.a)
-        c[2]:SetText(ns.ItemName(s.id) .. (ns.TradeParked(s) and " |cffaaaaaa(in mail)|r" or ""))
+        c[2]:SetText(ns.StepName(s) .. (ns.TradeParked(s) and " |cffaaaaaa(in mail)|r" or ""))
         c[3]:SetText(tostring(s.qty or 1))
         c[4]:SetText(price and Money(price) or "")
         c[5]:SetText(price and Money(price * (s.qty or 1)) or "")
@@ -269,8 +269,9 @@ local function CreateAuctionsPage(w)
     p.list = List(p, { { "Item", 330 }, { "Qty", 60, "RIGHT" }, { "Your price", 125, "RIGHT" }, { "Market", 125, "RIGHT" }, { "Of market", 80, "RIGHT" } },
         function(r, a)
             local c = r.cells
-            local market = ns.ValueOf(a.id)
-            c[1]:SetText(ns.ItemName(a.id))
+            local market
+            if a.var then market = ns.EndingValue(a.id, a.var) else market = ns.ValueOf(a.id) end
+            c[1]:SetText(a.name)
             c[2]:SetText(tostring(a.qty))
             c[3]:SetText(a.unit and Money(a.unit) or "bid only")
             c[4]:SetText(market and Money(market) or "?")
@@ -300,7 +301,7 @@ local function CreateAuctionsPage(w)
     function p.Refresh()
         local list, total = {}, 0
         for _, a in ipairs(ns.OwnAuctions()) do
-            table.insert(list, { auction = a[1], id = a[2], qty = a[3], unit = a[4], name = ns.ItemName(a[2]) })
+            table.insert(list, { auction = a[1], id = a[2], qty = a[3], unit = a[4], var = a[5], name = ns.FullName(a[2], a[5]) })
             total = total + (a[4] or 0) * a[3]
         end
         table.sort(list, function(x, y) if x.name ~= y.name then return x.name < y.name end return x.auction < y.auction end)

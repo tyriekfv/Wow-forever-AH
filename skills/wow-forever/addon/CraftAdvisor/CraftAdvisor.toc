@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: CraftAdvisor
 ## Notes: Exports inventory, recipes and TSM/Auctionator prices to SavedVariables for offline craft-profit analysis. /ca
-## Version: 1.10.0
+## Version: 1.11.0
 ## SavedVariables: CraftAdvisorDB
 ## OptionalDeps: TradeSkillMaster, Auctionator
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
@@ -13,6 +13,7 @@ Libs\LibDBIcon-1.0\LibDBIcon-1.0.lua
 Core.lua
 Inventory.lua
 Prices.lua
+Endings.lua
 Professions.lua
 MarketScan.lua
 LiveScan.lua

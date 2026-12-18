@@ -30,6 +30,7 @@ CraftAdvisorDB = {
                         output = itemID|nil, minMade, maxMade, cooldown?,
                         reagents = { { id, qty } } } } } } } },
   items = { [itemID] = { name, quality, stack, vendorSell, ah, ageDays, vendorBuy, market?, hist?, de?, class?, bind? } },   -- market / hist / de: TSM DBMarket / DBHistorical / Destroy; class / bind: GetItemInfo classID (2 weapon, 4 armor) and bindType (1.8.0+)
+  endings = { names = { ["12727"] = "of the Tiger" }, seen = { [id] = { [key] = { v (price), n (scans), t } } } },  -- gear endings (1.11.0); in a scan: items[id].v = { [key] = "price:qty,..." }, ends = { gear, read }, endingDeals = { buy steps }
   settings = { trackSellers (false), scansToKeep (1-3, default 3), openFirst (true: our auction house window opens first), ahPos = { point, relPoint, x, y }?, minimap = { hide?, minimapPos? } },  -- set in the in-game window
   market = {                                   -- our own full AH scans: the newest + a small buffer
     older? = { <scan>, ... },                  -- previous scans, oldest first (scansToKeep - 1 at most)

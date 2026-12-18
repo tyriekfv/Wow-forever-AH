@@ -59,7 +59,8 @@ function ns.PriceStats(list)
     }
 end
 
-local function FinishMarket(acc, numListings, startedAt)
+-- ends: how many gear listings there were and for how many the ending could be read
+local function FinishMarket(acc, numListings, startedAt, ends)
     local m = Market()
     local items, now = {}, time()
     local itemCount = 0
@@ -89,6 +90,12 @@ local function FinishMarket(acc, numListings, startedAt)
             sellerStr = table.concat(parts, ",")
         end
         st.name, st.n, st.s = a.name, #a.p, sellers
+        local varied = false
+        for key in pairs(a.v or {}) do if key ~= "" then varied = true end end
+        if varied then   -- gear with random endings: the prices of each ending (Endings.lua)
+            st.v = {}
+            for key, list in pairs(a.v) do st.v[key] = ns.PriceStats(list).ladder end
+        end
         st.sellers = sellerStr   -- "name:qty:minUnitPrice:listings,..." (only with seller tracking)
         items[id] = st
         itemCount = itemCount + 1
@@ -100,9 +107,11 @@ local function FinishMarket(acc, numListings, startedAt)
     while #older > ns.ScansToKeep() - 1 do table.remove(older, 1) end
     m.older = (#older > 0) and older or nil
     m.latest = { time = now, listings = numListings, itemCount = itemCount, seconds = now - startedAt, items = items,
-                 sellers = track and bySeller or nil, by = ns.replicateBy }
+                 sellers = track and bySeller or nil, by = ns.replicateBy, ends = ends }
+    pcall(ns.LearnEndings, items)
     ns.marketBusy = false
-    print(string.format("|cff33ff99CraftAdvisor|r market scan saved: %d listings, %d items.", numListings, itemCount))
+    print(string.format("|cff33ff99CraftAdvisor|r market scan saved: %d listings, %d items. Gear endings read: %d of %d.", numListings, itemCount,
+        ends.read, ends.gear))
     if ns.FindDeals then pcall(ns.FindDeals, true) end   -- Trade.lua: queue the deals in this scan
     StaticPopup_Show("CRAFTADVISOR_SAVE")
 end
@@ -145,6 +154,35 @@ local function ReadReplicate()
     ns.scanRequested = false
     print(string.format("|cff33ff99CraftAdvisor|r reading %d auction listings (full scan asked for by %s)...", n, ns.replicateBy or "?"))
     local acc, idx, startedAt = {}, 0, time()
+    local ends, missed, me = { gear = 0, read = 0 }, {}, UnitName("player")
+    -- the ending of one gear listing; false = the game hasn't loaded this item yet
+    local function ReadEnding(e)
+        local link = AH.GetReplicateItemLink and AH.GetReplicateItemLink(e[1])
+        if not link or ns.ItemIDFromLink(link) ~= e[2] then return false end
+        ends.read = ends.read + 1
+        local a, key = acc[e[2]], ns.EndingOf(link) or ""
+        a.v = a.v or {}
+        a.v[key] = a.v[key] or {}
+        table.insert(a.v[key], { e[3], e[4] })
+        return true
+    end
+    -- listings whose item wasn't loaded: ask for it and read them again, a few times
+    local function ReadMissed(pass)
+        if not ns.ahOpen then
+            ns.marketBusy = false
+            return print("|cffff4444CraftAdvisor|r AH closed during market scan - not saved. Keep the AH open until it finishes.")
+        end
+        local left, asked = {}, {}
+        for _, e in ipairs(missed) do
+            if not ReadEnding(e) then
+                table.insert(left, e)
+                if not asked[e[2]] and C_Item and C_Item.RequestLoadItemDataByID then asked[e[2]] = true; C_Item.RequestLoadItemDataByID(e[2]) end
+            end
+        end
+        missed = left
+        if #missed == 0 or pass >= 6 then return FinishMarket(acc, n, startedAt, ends) end
+        C_Timer.After(1, function() ReadMissed(pass + 1) end)
+    end
     local ticker
     ticker = C_Timer.NewTicker(0, function()
         if not ns.ahOpen then
@@ -169,13 +207,18 @@ local function ReadReplicate()
                     if unit < s.min then s.min = unit end
                 end
                 if name and not a.name then a.name = name end
+                if ns.IsGear(itemID) and owner ~= me then
+                    ends.gear = ends.gear + 1
+                    local e = { i, itemID, unit, count }
+                    if not ReadEnding(e) then table.insert(missed, e) end
+                end
             end
         end
         idx = last + 1
         ns.marketProgress = idx / n
         if idx >= n then
             ticker:Cancel()
-            FinishMarket(acc, n, startedAt)
+            ReadMissed(1)
         end
     end)
 end

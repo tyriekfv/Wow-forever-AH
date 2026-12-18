@@ -35,7 +35,7 @@ CraftAdvisorPlan = { made = 1799999000, note = "test plan", budget = 500000, ste
     { a = "vendor", id = 2589, qty = 5, why = "merchant pays more" },
 } }
 
-local ns = M.Load(ADDON, { "Core.lua", "Inventory.lua", "Prices.lua", "Professions.lua", "MarketScan.lua", "LiveScan.lua",
+local ns = M.Load(ADDON, { "Core.lua", "Inventory.lua", "Prices.lua", "Endings.lua", "Professions.lua", "MarketScan.lua", "LiveScan.lua",
     "AhLog.lua", "Ledger.lua", "Trade.lua", "UI.lua", "AHFrame.lua", "Commands.lua" })
 M.Fire("ADDON_LOADED", "CraftAdvisor")
 M.Fire("PLAYER_LOGIN")
@@ -276,6 +276,76 @@ M.Fire("AUCTION_HOUSE_SHOW"); M.Run(30)
 check("AH open, step ready, 30 s pass: still no call", #M.calls == before and ns.trade.phase == "ready")
 
 -- optional: write the saved data like the game does, for the PowerShell tests (gold.ps1)
+io.write("gear endings\n")
+local function Link(id, name, key) return "|Hitem:" .. id .. "::::::::25:1488::1:1:" .. key .. ":1:28:5237:::::|h[" .. name .. "]|h" end
+M.items[7001] = { name = "Ring Gloves", sell = 300, classID = 4, sub = 3, quality = 2 }    -- mail
+M.items[7002] = { name = "Soft Pants", sell = 300, classID = 4, sub = 2, quality = 2 }     -- leather
+tsm.DBMarket[7001], tsm.DBMarket[7002] = 2500, 2000                                        -- blended values
+tsm.DBRegionSaleAvg = tsm.DBRegionSaleAvg or {}
+tsm.DBRegionSaleAvg[7001], tsm.DBRegionSaleAvg[7002] = 2500, 2000
+tsm.DBRegionSaleRate[7001], tsm.DBRegionSaleRate[7002] = 0.5, 0.5
+tsm.DBRegionSoldPerDay[7001], tsm.DBRegionSoldPerDay[7002] = 6, 6
+local BEAR, WHALE, TIGER = "12001", "12002", "12003"
+local bear, whale, tiger = Link(7001, "Ring Gloves of the Bear", BEAR), Link(7001, "Ring Gloves of the Whale", WHALE), Link(7002, "Soft Pants of the Tiger", TIGER)
+check("ending read from a real link", ns.EndingOf("|Hitem:14179::::::::25:1485::1:1:12727:1:28:5237:::::|h[Watcher's Cape of the Tiger]|h") == "12727")
+check("no ending: none", ns.EndingOf("|Hitem:13079::::::::35:1488:::::::::|h[Shield of Thorsen]|h") == nil)
+check("ending named", ns.EndingOf(bear) == BEAR and ns.FullName(7001, BEAR) == "Ring Gloves of the Bear", ns.FullName(7001, BEAR))
+local function R(price, id, link, late) table.insert(M.replicate, { "", 1, price, "", id, link, late = late }) end
+for _, p in ipairs({ 350, 9000, 9800, 9900, 12000 }) do R(p, 7001, bear, p == 9900) end
+for _, p in ipairs({ 320, 900, 900, 950 }) do R(p, 7001, whale) end
+for _, p in ipairs({ 310, 4000, 4100, 4200 }) do R(p, 7002, tiger) end     -- Tiger is not for leather
+ns.TradeClear(); M.Run(5); M.Fire("AUCTION_HOUSE_SHOW"); M.Run(2)
+M.now = M.now + 3600
+ns.RequestMarketScan(); M.Run(20)
+local scan = CraftAdvisorDB.market.latest
+check("scan: an ending read for every gear listing, late ones too", scan.ends and scan.ends.gear == 13 and scan.ends.read == 13, scan.ends and scan.ends.read)
+check("scan: prices kept per ending", scan.items[7001].v and scan.items[7001].v[BEAR] == "350:1,9000:1,9800:1,9900:1,12000:1", scan.items[7001].v and scan.items[7001].v[BEAR])
+check("value: Bear 90s, Whale 9s, not the 25s blend", ns.EndingValue(7001, BEAR) == 9000 and ns.EndingValue(7001, WHALE) == 900)
+local found = {}
+for _, s in ipairs(q.steps) do if s.id == 7001 or s.id == 7002 then found[#found + 1] = s end end
+check("deal: only the cheap Bear gloves", #found == 1 and found[1].var == BEAR and found[1].src == "ending" and found[1].max == 350 and found[1].qty == 1, #found)
+
+local function Only(step) for i = #q.steps, 1, -1 do q.steps[i] = nil end; q.steps[1] = step; ns.trade.phase = "idle"; ns.TradePrepare(); M.Run(10) end
+M.listings[7001] = { { 310, 1, 701, link = whale }, { 350, 1, 702, link = bear }, { 9000, 1, 703, link = bear }, { 9800, 1, 704, link = bear },
+    { 900, 1, 705, link = whale }, { 900, 1, 706, link = whale }, { 950, 1, 707, link = whale } }
+Only(found[1]); ns.TradeNext()
+check("buy: the Bear auction, not the cheaper Whale", M.Last()[1] == "PlaceBid" and M.Last()[2] == 702 and M.Last()[3] == 350, M.Last()[2])
+M.SetMoney(M.money - 350); M.Run(5)
+local post
+for _, s in ipairs(q.steps) do if s.a == "post" and s.id == 7001 then post = s end end
+check("bought: the post step keeps the ending", post and post.var == BEAR)
+M.listings[7001] = { { 310, 1, 701, link = whale }, { 9000, 1, 703, link = bear }, { 9800, 1, 704, link = bear }, { 9900, 1, 708, link = bear } }
+local before = #M.calls
+Only({ a = "buy", id = 7001, qty = 1, max = 400, use = "resell", value = 2500, src = "plan", plan = true })
+check("a resale buy without an ending is refused", #q.steps == 0 and #M.calls == before and M.Printed("depends on the ending"))
+
+M.bags[3][1], M.bags[3][2] = { 7001, 1, false, whale }, { 7001, 1, false, bear }
+M.listings[7001] = { { 900, 1, 705, link = whale }, { 900, 1, 706, link = whale }, { 950, 1, 707, link = whale },
+    { 9000, 1, 703, link = bear }, { 9800, 1, 704, link = bear }, { 9900, 1, 708, link = bear } }
+Only({ a = "post", id = 7001, qty = 2, price = 2500, src = "plan", plan = true })
+check("post: one step per ending", #q.steps == 2 and q.steps[1].var == BEAR and q.steps[2].var == WHALE, #q.steps)
+ns.TradeNext()
+local c = M.Last()
+check("post: the Bear gloves at 90s from their own slot", c[1] == "PostItem" and c[2] == 3 and c[3] == 2 and c[6] == 9000, c[6])
+M.bags[3][2] = nil; M.Fire("AUCTION_HOUSE_AUCTION_CREATED"); M.Run(10); ns.TradeNext()
+c = M.Last()
+check("post: the Whale gloves at 9s", c[1] == "PostItem" and c[3] == 1 and c[6] == 900, c[6])
+M.bags[3][1] = nil; M.Fire("AUCTION_HOUSE_AUCTION_CREATED"); M.Run(5)
+
+M.bags[3][1] = { 7002, 1, false, Link(7002, "Soft Pants of the Owl", "12009") }
+M.listings[7002] = { { 310, 1, 720, link = tiger } }
+before = #M.calls
+Only({ a = "post", id = 7002, qty = 1, price = 2000, src = "plan", plan = true })
+check("post: an ending nobody lists is kept, not sold at the blend", #q.steps == 0 and #M.calls == before and M.Printed("too few listings with this ending"))
+M.bags[3][1] = nil
+M.owned = { { 903, 7001, 5, 9000, bear } }
+ns.FindDeals(true)
+local again = false
+for _, s in ipairs(q.steps) do if s.src == "ending" then again = true end end
+check("five of one ending held: no more bought", not again)
+M.owned = {}; M.listings[7001], M.listings[7002] = nil, nil
+ns.TradeClear(); M.Run(5)
+
 io.write("auction house window\n")
 M.Fire("AUCTION_HOUSE_CLOSED"); M.Run(1)
 local ah, ca = CreateFrame("Frame", "AuctionHouseFrame"), nil
@@ -307,8 +377,9 @@ M.Run(2)
 ns.trade.phase = "idle"
 rows[2].cancel:Click()
 check("cancel: the second press cancels that auction", #M.calls == before + 1 and M.Last()[1] == "CancelAuction" and M.Last()[2] == 902)
+table.insert(q.steps, { a = "buy", id = 2589, qty = 1, max = 5, src = "vendor", use = "vendor" })   -- something to show in the window
 ca.tabs.queue:Click()
-check("queue page: the first step is listed", (ca.pages.queue.list.rows[1].entry or nil) == ns.TradeQueue().steps[1])
+check("queue page: the first step is listed", #ns.TradeQueue().steps > 0 and (ca.pages.queue.list.rows[1].entry or nil) == ns.TradeQueue().steps[1])
 Close()
 
 -- TSM opens its window: the game's one is already away

@@ -31,7 +31,7 @@ To update the plugin: `claude plugin marketplace update wow-forever`, then `clau
 ## The loop
 
 1. In game at the auction house: run a **TSM scan**, then press **Scan market** in CraftAdvisor's auction house window (it opens in place of the game's; **TSM** and **WoW UI** at the top switch windows), wait for it to finish, then press **Save + Reload** there.
-2. Double-click **WoW AH Plan** on your Desktop (put there by `install-addon.cmd`). Claude decides everything — what to post, what to buy out, snipes, disenchant buys, what to sell to a merchant — and writes the plan into the addon.
+2. Double-click **WoW AH Plan** on your Desktop (put there by `install-addon.cmd`). Claude decides everything — what to post, what to buy out, snipes, green gear with a good ending ("of the Bear") listed cheap, disenchant buys, what to sell to a merchant — and writes the plan into the addon.
 3. In game: `/reload`, open the auction house and press **Next** (or your bound key) once per action. All buys come first, then posts of what is already in your bags.
 4. When the window says so, go to the mailbox and press **Collect all** (the bought items arrive there), then go back to the AH and keep pressing Next to post them.
 5. At any merchant press **Sell junk + vendor items**.

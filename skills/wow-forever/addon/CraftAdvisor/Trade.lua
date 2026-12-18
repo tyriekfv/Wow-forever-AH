@@ -37,6 +37,7 @@ for _, id in ipairs({ 10940, 11083, 11137, 11176, 16204, 10938, 10939, 10998, 11
 
 local function Money(c) return ns.Money(c and math.floor(c + 0.5)) end
 local function Name(id) return (GetItemInfo(id)) or ("item " .. tostring(id)) end
+local function StepName(s) return ns.FullName(s.id, s.var) end   -- with the ending (s.var, Endings.lua) when the step has one
 
 ---------------------------------------------------------------------------
 -- Queue (saved)
@@ -61,7 +62,7 @@ local BagCount
 -- a post step waiting for items that come by mail (bought, or cancelled) is parked until they are in the bags
 -- a post of items that come by mail (bought, or a cancelled auction) waits while none of them are in the bags;
 -- with some in the bags it posts those and the rest waits
-local function Parked(s) return s.a == "post" and s.mail and BagCount(s.id) == 0 end
+local function Parked(s) return s.a == "post" and s.mail and BagCount(s.id, s.var) == 0 end
 -- the order a trip runs in: every buy first, then cancels, then posts of what is in the bags;
 -- what came by mail is posted after one visit to the mailbox
 local ORDER = { buy = 1, cancel = 2, post = 3 }
@@ -114,6 +115,10 @@ end
 ---------------------------------------------------------------------------
 -- Bags
 ---------------------------------------------------------------------------
+local function IsBound(bag, slot)
+    local info = C_Container and C_Container.GetContainerItemInfo and C_Container.GetContainerItemInfo(bag, slot)
+    return info and info.isBound or false
+end
 local function SlotCount(bag, slot)
     if C_Container and C_Container.GetContainerItemInfo then
         local info = C_Container.GetContainerItemInfo(bag, slot)
@@ -122,25 +127,42 @@ local function SlotCount(bag, slot)
     local _, count = GetContainerItemInfo(bag, slot)
     return count or 0
 end
--- every bag slot holding the item: { {bag, slot, count}, ... }
-local function Slots(id)
+-- every bag slot holding the item: { {bag, slot, count, link}, ... }. With var only the ones with that ending ("" = none)
+-- that can be sold (not soulbound)
+local function Slots(id, var)
     local out = {}
     for bag = 0, (NUM_BAG_SLOTS or 4) do
         for slot = 1, (GetNumSlots(bag) or 0) do
-            if ns.ItemIDFromLink(GetSlotLink(bag, slot)) == id then table.insert(out, { bag, slot, SlotCount(bag, slot) }) end
+            local link = GetSlotLink(bag, slot)
+            if ns.ItemIDFromLink(link) == id and (var == nil or ((ns.EndingOf(link) or "") == var and not IsBound(bag, slot))) then
+                table.insert(out, { bag, slot, SlotCount(bag, slot), link })
+            end
         end
     end
     return out
 end
-BagCount = function(id)
+BagCount = function(id, var)
     local n = 0
-    for _, s in ipairs(Slots(id)) do n = n + s[3] end
+    for _, s in ipairs(Slots(id, var)) do n = n + s[3] end
     return n
+end
+ns.BagCount = BagCount
+-- { [ending key] = count } of the sellable ones in the bags, "" = without an ending; and whether any has an ending
+local function BagEndings(id)
+    local out, any = {}, false
+    for _, s in ipairs(Slots(id)) do
+        if not IsBound(s[1], s[2]) then
+            local key = ns.EndingOf(s[4]) or ""
+            out[key] = (out[key] or 0) + s[3]
+            if key ~= "" then any = true end
+        end
+    end
+    return out, any
 end
 
 ---------------------------------------------------------------------------
 -- Live search of one item (not a protected call; paced, retried like LiveScan.lua)
--- cb(res, err): res = { commodity = bool, rows = { { unit, qty, auctionID? } } } of OTHER players' listings, cheapest first
+-- cb(res, err): res = { commodity = bool, rows = { { unit, qty, auctionID?, ending? } } } of OTHER players' listings, cheapest first
 ---------------------------------------------------------------------------
 local S = { cur = nil, lastSend = 0, backoff = 0 }
 local ORDER = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0
@@ -210,13 +232,24 @@ local function OnSearchResults(isCommodity, ref)
             -- non-commodity: buyoutAmount is per unit (see LiveScan.lua); rows without a buyout are bid-only
             local r = AH.GetItemSearchResultInfo(c.key, i)
             if r and r.buyoutAmount and r.buyoutAmount > 0 and (r.quantity or 0) > 0 and not r.containsOwnerItem then
-                table.insert(rows, { r.buyoutAmount, r.quantity, r.auctionID })
+                table.insert(rows, { r.buyoutAmount, r.quantity, r.auctionID, ns.EndingOf(r.itemLink) or "" })
             end
         end
     end
     table.sort(rows, function(x, y) return x[1] < y[1] end)
     c.got = true
     c.finish({ commodity = isCommodity, rows = rows })
+end
+
+-- the listings with one ending, and their unit prices
+local function WithEnding(rows, var)
+    local out, prices = {}, {}
+    for _, r in ipairs(rows) do if r[4] == var then table.insert(out, r); table.insert(prices, r[1]) end end
+    return out, prices
+end
+local function HasEndings(rows)
+    for _, r in ipairs(rows) do if r[4] and r[4] ~= "" then return true end end
+    return false
 end
 
 ---------------------------------------------------------------------------
@@ -243,7 +276,7 @@ local function PrepareSoon(delay) C_Timer.After(delay or 0.3, function() if T.ph
 -- drop the current step with a reason and go on with the next one
 local function Drop(step, why)
     Remove(step)
-    Note(Name(step.id) .. ": " .. why .. " - skipped.")
+    Note(StepName(step) .. ": " .. why .. " - skipped.")
     PrepareSoon()
 end
 
@@ -273,7 +306,7 @@ local function ArmTimeout(p)
     C_Timer.After(ACTION_TIMEOUT, function()
         if T.pending == p then
             T.pending = nil
-            Note("no confirmation from the server for " .. Name(p.step.id) .. " - checking again")
+            Note("no confirmation from the server for " .. StepName(p.step) .. " - checking again")
             Prepare()
         end
     end)
@@ -292,13 +325,13 @@ local function Bought(step, n, paid)
         q.resell[id] = (q.resell[id] or 0) + n
         -- resell it: one post step per item, at the end of the queue
         local post
-        for _, s in ipairs(q.steps) do if s.a == "post" and s.id == id and s.src == "resell" then post = s end end
+        for _, s in ipairs(q.steps) do if s.a == "post" and s.id == id and s.var == step.var and s.src == "resell" then post = s end end
         if post then post.qty, post.mail, post.t = post.qty + n, true, time()
-        else table.insert(q.steps, { a = "post", id = id, qty = n, price = step.value, src = "resell", mail = true, t = time(),
+        else table.insert(q.steps, { a = "post", id = id, var = step.var, qty = n, price = step.value, src = "resell", mail = true, t = time(),
             why = "resell (bought at " .. Money(paid / n) .. ")" }) end
     end
     step.qty = step.qty - n
-    Note(string.format("bought %d x %s for %s.", n, Name(id), Money(paid)))
+    Note(string.format("bought %d x %s for %s.", n, StepName(step), Money(paid)))
     if step.qty <= 0 then Remove(step) end
 end
 
@@ -307,6 +340,15 @@ end
 ---------------------------------------------------------------------------
 local function PrepareBuy(s, res)
     local rows = res.rows
+    if s.var then
+        -- only listings with this very ending; and it must still pay at what the others ask now
+        local prices
+        rows, prices = WithEnding(rows, s.var)
+        local value = s.use == "resell" and (ns.EndingValue(s.id, s.var, prices) or 0)
+        if value and rows[1] and rows[1][1] >= value * (1 - AH_CUT) then return Drop(s, "no longer cheap for its ending") end
+    elseif s.use == "resell" and HasEndings(rows) then
+        return Drop(s, "its price depends on the ending (of the Bear, of the Whale...), and this step doesn't name one")
+    end
     if res.commodity then
         local n, cost = 0, 0
         for _, r in ipairs(rows) do
@@ -317,7 +359,7 @@ local function PrepareBuy(s, res)
         end
         if n == 0 then return Drop(s, "none at or below " .. Money(s.max) .. " now (cheapest " .. (rows[1] and Money(rows[1][1]) or "none") .. ")") end
         if cost > BudgetLeft(s) then return Say("Over budget: " .. Money(cost) .. " needed, " .. Money(BudgetLeft(s)) .. " left. Skip it or raise the budget.", "idle") end
-        Ready(string.format("BUY %d x %s\nfor %s (%s each, max %s)", n, Name(s.id), Money(cost), Money(cost / n), Money(s.max)), function()
+        Ready(string.format("BUY %d x %s\nfor %s (%s each, max %s)", n, StepName(s), Money(cost), Money(cost / n), Money(s.max)), function()
             ns.LedgerTag(s.src, s.id, 30)
             T.pending = { kind = "quote", step = s, n = n }
             ArmTimeout(T.pending)
@@ -332,7 +374,7 @@ local function PrepareBuy(s, res)
         end
         if not pick then return Drop(s, "no single listing at or below " .. Money(s.max) .. " now (cheapest " .. (rows[1] and Money(rows[1][1]) or "none") .. ")") end
         if pick[1] > BudgetLeft(s) then return Say("Over budget: " .. Money(pick[1]) .. " needed, " .. Money(BudgetLeft(s)) .. " left. Skip it or raise the budget.", "idle") end
-        Ready(string.format("BUY %s\nfor %s (max %s)", Name(s.id), Money(pick[1]), Money(s.max)), function()
+        Ready(string.format("BUY %s\nfor %s (max %s)", StepName(s), Money(pick[1]), Money(s.max)), function()
             ns.LedgerTag(s.src, s.id)
             T.pending = { kind = "itembuy", step = s, price = pick[1] }
             ArmTimeout(T.pending)
@@ -350,11 +392,11 @@ local function OnQuote(unit, total)
     if (unit or 0) > s.max then
         T.pending = nil
         pcall(C_AuctionHouse.CancelCommoditiesPurchase)
-        Note(string.format("%s: price went up to %s each (max %s) - not bought.", Name(s.id), Money(unit), Money(s.max)))
+        Note(string.format("%s: price went up to %s each (max %s) - not bought.", StepName(s), Money(unit), Money(s.max)))
         return PrepareSoon(1)
     end
     T.pending = { kind = "confirmwait", step = s, n = p.n, total = total }
-    Ready(string.format("CONFIRM: buy %d x %s\nfor %s (%s each)", p.n, Name(s.id), Money(total), Money(unit)), function()
+    Ready(string.format("CONFIRM: buy %d x %s\nfor %s (%s each)", p.n, StepName(s), Money(total), Money(unit)), function()
         local c = T.pending
         if not (c and c.kind == "confirmwait") then return Prepare() end
         c.kind = "confirm"
@@ -375,9 +417,9 @@ local function Duration() local d = tonumber(Settings().postDuration) or 2; retu
 -- Worth it when every one can be bought (gear: one item per auction), reselling them all still pays after the AH
 -- cut at what buyers really pay (ns.ResaleValue: the market value, or the region sale average when lower), and the
 -- whole cost fits the budget. What is bought is still posted at market.
-local function ClearStep(id, rows, market, isCommodity, plan)
+local function ClearStep(id, rows, market, isCommodity, plan, var)
     local qty, cost, gain, top = 0, 0, 0, 0
-    local real = ns.ResaleValue(id, market)
+    local real = var and market or ns.ResaleValue(id, market)   -- TSM's sale average is a blend of all endings
     for _, r in ipairs(rows) do
         if r[1] >= market then break end
         if not isCommodity and (r[2] ~= 1 or not r[3]) then return nil, "some are stacks that cannot be bought one by one", 0 end
@@ -385,7 +427,7 @@ local function ClearStep(id, rows, market, isCommodity, plan)
         gain = gain + (real * (1 - AH_CUT) - r[1]) * r[2]
     end
     if qty == 0 then return nil, nil, 0 end
-    local step = { a = "buy", id = id, qty = qty, max = top, use = "resell", value = market, src = "clear", plan = plan,
+    local step = { a = "buy", id = id, var = var, qty = qty, max = top, use = "resell", value = market, src = "clear", plan = plan,
         why = string.format("buy out %d below market %s (cost %s, resale gain %s)", qty, Money(market), Money(cost), Money(gain)) }
     if gain < 0 then return nil, string.format("reselling them %s would lose %s", real < market and "at the " .. Money(real) .. " buyers really pay" or "at market", Money(-gain)), qty end
     -- they must actually sell: no buyouts of slow sellers, nor of more than about a day of region sales
@@ -400,21 +442,49 @@ local function IndexOf(step)
     for i, s in ipairs(Q().steps) do if s == step then return i end end
 end
 
+-- a post step of gear that doesn't say which ending: one step per ending in the bags, each with its own price
+local function SplitByEnding(s)
+    local have, any = BagEndings(s.id)
+    if not any then return false end
+    local keys, left, at = {}, s.qty, IndexOf(s) or 1
+    for key in pairs(have) do table.insert(keys, key) end
+    table.sort(keys)
+    Remove(s)
+    for _, key in ipairs(keys) do
+        local n = math.min(have[key], left)
+        if n > 0 then
+            table.insert(Q().steps, at, { a = "post", id = s.id, var = key, qty = n, floor = s.floor, src = s.src, plan = s.plan, clear = s.clear,
+                why = "priced by its ending" })
+            at, left = at + 1, left - n
+        end
+    end
+    return true
+end
+
 local function PreparePost(s, res)
-    local inBags = BagCount(s.id)
+    if not s.var and not res.commodity and SplitByEnding(s) then return PrepareSoon(0) end
+    local rows, prices = res.rows, nil
+    if s.var then rows, prices = WithEnding(rows, s.var) end
+    local inBags = BagCount(s.id, s.var)
     if inBags == 0 then return Drop(s, "not in your bags (bought or cancelled items arrive by mail)") end
     -- the price is the market: the plan's price, else TSM market value (else the scan median). Never undercut.
-    local market = s.price or ns.ValueOf(s.id)
+    -- gear with an ending: what others ask for that very ending, never the blended value of the item
+    local market
+    if s.var then
+        market = ns.EndingValue(s.id, s.var, prices)
+        if not market then return Drop(s, "too few listings with this ending to know its price: kept in your bags") end
+        s.price = math.floor(market)
+    else market = s.price or ns.ValueOf(s.id) end
     if not market then return Drop(s, "no market value known (TSM has none, and no scan median)") end
     market = math.floor(market)
     local floor = Floor(s.id, s.floor)
     if market < floor then return Drop(s, string.format("market %s is below your floor %s: kept", Money(market), Money(floor))) end
     local note = ""
-    local clear, why, below = ClearStep(s.id, res.rows, market, res.commodity, s.plan)
+    local clear, why, below = ClearStep(s.id, rows, market, res.commodity, s.plan, s.var)
     if clear and s.clear ~= false and (s.clears or 0) < 2 then
         s.clears = (s.clears or 0) + 1   -- at most twice per post: new cheap listings could otherwise keep it buying
         table.insert(Q().steps, IndexOf(s) or 1, clear)
-        Note(string.format("%s: %d listed below market - buying them out first, then posting at %s.", Name(s.id), below, Money(market)))
+        Note(string.format("%s: %d listed below market - buying them out first, then posting at %s.", StepName(s), below, Money(market)))
         return PrepareSoon(0)
     elseif below > 0 then
         note = string.format("\n%d listed below market by others; not bought out: %s.", below,
@@ -425,7 +495,7 @@ local function PreparePost(s, res)
     if res.commodity then
         local n = math.min(s.qty, inBags)
         local okD, dep = pcall(C_AuctionHouse.CalculateCommodityDeposit, s.id, dur, n)
-        Ready(string.format("POST %d x %s\nat market %s each (%s total, deposit %s)%s", n, Name(s.id), Money(price), Money(price * n),
+        Ready(string.format("POST %d x %s\nat market %s each (%s total, deposit %s)%s", n, StepName(s), Money(price), Money(price * n),
             okD and Money(dep) or "?", note), function()
             local slot = Slots(s.id)[1]
             if not slot then return Prepare() end
@@ -438,8 +508,8 @@ local function PreparePost(s, res)
         end)
     else
         -- gear and other non-commodities: one item per auction, one per press
-        Ready(string.format("POST %s\nat market %s%s", Name(s.id), Money(price), note), function()
-            local slot = Slots(s.id)[1]
+        Ready(string.format("POST %s\nat market %s%s", StepName(s), Money(price), note), function()
+            local slot = Slots(s.id, s.var)[1]
             if not slot then return Prepare() end
             local loc = ItemLocation:CreateFromBagAndSlot(slot[1], slot[2])
             ns.LedgerTag("deposit", s.id)
@@ -459,14 +529,14 @@ local function Posted()
     s.qty = s.qty - p.n
     if q.resell[s.id] then q.resell[s.id] = math.max(0, q.resell[s.id] - p.n); if q.resell[s.id] == 0 then q.resell[s.id] = nil end end
     if s.qty <= 0 then Remove(s) end   -- otherwise the next check drops it when none are left in the bags
-    Note(string.format("posted %d x %s at %s.", p.n, Name(s.id), Money(p.price)))
+    Note(string.format("posted %d x %s at %s.", p.n, StepName(s), Money(p.price)))
     PrepareSoon(0.8)
 end
 
 ---------------------------------------------------------------------------
 -- Own auctions: cancelling undercut ones
 ---------------------------------------------------------------------------
--- active own auctions: { { auctionID, id, qty, unit } }
+-- active own auctions: { { auctionID, id, qty, unit, ending? } }
 local function OwnAuctions()
     local out, AH = {}, C_AuctionHouse
     if not (AH and AH.GetNumOwnedAuctions) then return out end
@@ -474,7 +544,8 @@ local function OwnAuctions()
     for i = 1, (AH.GetNumOwnedAuctions() or 0) do
         local a = AH.GetOwnedAuctionInfo(i)
         if a and a.auctionID and (a.status == nil or a.status == active) and a.itemKey then
-            table.insert(out, { a.auctionID, a.itemKey.itemID, a.quantity or 1, a.buyoutAmount })
+            table.insert(out, { a.auctionID, a.itemKey.itemID, a.quantity or 1, a.buyoutAmount,
+                ns.EndingOf(a.itemLink) or ((a.itemKey.itemSuffix or 0) ~= 0 and "?" or nil) })
         end
     end
     return out
@@ -486,7 +557,7 @@ local function PrepareCancel(s)
         if (s.auction and a[1] == s.auction) or (not s.auction and a[2] == s.id) then target = a; break end
     end
     if not target then return Drop(s, "no active auction of yours to cancel (sold or expired?)") end
-    Ready(string.format("CANCEL your %d x %s at %s\n%s\nThe deposit is lost; the item comes back by mail.", target[3], Name(s.id),
+    Ready(string.format("CANCEL your %d x %s at %s\n%s\nThe deposit is lost; the item comes back by mail.", target[3], StepName(s),
         Money(target[4]), s.why or ""), function()
         T.pending = { kind = "cancel", step = s, auction = target[1], qty = target[3] }
         ArmTimeout(T.pending)
@@ -503,10 +574,10 @@ local function Cancelled(auctionID)
     s.qty = (s.qty or 1) - 1
     if s.auction or s.qty <= 0 then Remove(s) end
     if s.repost ~= false then
-        table.insert(Q().steps, { a = "post", id = s.id, qty = p.qty, price = s.price, floor = s.floor, src = "undercut", mail = true, t = time(),
+        table.insert(Q().steps, { a = "post", id = s.id, var = s.var, qty = p.qty, price = s.price, floor = s.floor, src = "undercut", mail = true, t = time(),
             why = "repost after cancel" })
     end
-    Note("cancelled " .. Name(s.id) .. ".")
+    Note("cancelled " .. StepName(s) .. ".")
     PrepareSoon(0.8)
 end
 
@@ -523,8 +594,9 @@ function ns.CheckUndercuts()
         local own, items = OwnAuctions(), {}
         local byItem = {}
         for _, a in ipairs(own) do
-            if not byItem[a[2]] then byItem[a[2]] = {}; table.insert(items, a[2]) end
-            table.insert(byItem[a[2]], a)
+            local key = a[2] .. ":" .. (a[5] or "")   -- every ending on its own
+            if not byItem[key] then byItem[key] = {}; table.insert(items, key) end
+            table.insert(byItem[key], a)
         end
         if #items == 0 then Note("no active auctions of yours."); T.phase = "idle"; return Prepare() end
         local steps, cancels, clears, kept, i = Q().steps, 0, 0, 0, 0
@@ -534,28 +606,32 @@ function ns.CheckUndercuts()
         end
         local function nextItem()
             i = i + 1
-            local id = items[i]
-            if not id or not ns.ahOpen then
+            local mine = byItem[items[i] or ""]
+            if not mine or not ns.ahOpen then
                 T.phase = "idle"
                 Note(string.format("my auctions: %d buyout(s) of cheaper listings, %d above market to cancel and repost, %d left as they are.", clears, cancels, kept))
                 return Prepare()
             end
-            Say(string.format("Checking your auctions %d/%d: %s", i, #items, Name(id)), "job")
+            local id, var = mine[1][2], mine[1][5]
+            Say(string.format("Checking your auctions %d/%d: %s", i, #items, ns.FullName(id, var)), "job")
             Search(id, function(res)
-                local market = ns.ValueOf(id)
-                local low = res and res.rows[1] and res.rows[1][1]
+                local rows, prices = res and res.rows or {}, nil
+                if var then rows, prices = WithEnding(rows, var) end
+                local market
+                if var then market = ns.EndingValue(id, var, prices) elseif not HasEndings(rows) then market = ns.ValueOf(id) end
+                local low = rows[1] and rows[1][1]
                 if res and market then
                     local myLow = nil
-                    for _, a in ipairs(byItem[id]) do
+                    for _, a in ipairs(mine) do
                         local unit = a[4]
                         if unit and unit > market * 1.05 and unit * a[3] >= 10000 then
-                            table.insert(steps, { a = "cancel", id = id, auction = a[1], qty = 1, price = math.floor(market), src = "undercut",
+                            table.insert(steps, { a = "cancel", id = id, var = var, auction = a[1], qty = 1, price = math.floor(market), src = "undercut",
                                 why = string.format("your price %s is above market %s: repost at market", Money(unit), Money(market)) })
                             cancels = cancels + 1
                         elseif unit then myLow = math.min(myLow or unit, unit) end
                     end
                     if myLow and low and low < myLow then
-                        local clear = ClearStep(id, res.rows, math.min(myLow, math.floor(market)), res.commodity, false)
+                        local clear = ClearStep(id, rows, math.min(myLow, math.floor(market)), res.commodity, false, var)
                         if clear then table.insert(steps, clear); clears = clears + 1 else kept = kept + 1 end
                     end
                 end
@@ -587,6 +663,8 @@ local function BelowMarket(it, ladder, market)
     return below
 end
 
+local DEAL = { snipe = true, de = true, vendor = true, ending = true }   -- the kinds of deal (step.src)
+
 function ns.FindDeals(quiet)
     local m = CraftAdvisorDB.market
     local scan = m and m.latest
@@ -602,12 +680,15 @@ function ns.FindDeals(quiet)
         if name then
             local value = ns.ValueOf(id)
             local real = ns.ResaleValue(id, value)
+            -- green gear may have random endings: the scan says so (it.v); a scan made before addon 1.11.0 doesn't know
+            local blended = it.v ~= nil or (not scan.ends and quality == 2 and (classID == 2 or classID == 4))
             local de = canDE and (classID == 2 or classID == 4) and quality and quality >= 2 and quality <= 4 and Tsm("Destroy", id)
             -- profit per unit of each use at price p (nil = not a deal for that use)
             local uses = {
                 vendor = sellPrice and sellPrice > 0 and function(p) return sellPrice - p end,
                 de = de and function(p) return de * (1 - AH_CUT) - p end,
-                snipe = value and SellsWell(id) and function(p) return p <= real * snipePct and real * (1 - AH_CUT) - p end,
+                -- (gear with random endings is no snipe at the blended price: see EndingDeals below)
+                snipe = value and not blended and SellsWell(id) and function(p) return p <= real * snipePct and real * (1 - AH_CUT) - p end,
             }
             -- each use on its own: every cheap tier that pays for that use, then the best use that clears its threshold
             local best
@@ -642,16 +723,19 @@ function ns.FindDeals(quiet)
             end
         end
     end
+    local good = ns.EndingDeals(scan, minProfit, minRoi, SellsWell)
+    scan.endingDeals = good   -- plan.ps1 reads them
+    for _, d in ipairs(good) do table.insert(deals, d) end
     local steps = Q().steps
     for j = #steps, 1, -1 do
         local s = steps[j]
         -- the old deals go (the scan is newer); the first one stays only while it is being bought right now
         local busy = j == 1 and ns.trade and ns.trade.phase ~= "idle"
-        if s.a == "buy" and (s.src == "snipe" or s.src == "de" or s.src == "vendor") and not busy then table.remove(steps, j) end
+        if s.a == "buy" and DEAL[s.src] and not busy then table.remove(steps, j) end
     end
     local kept = steps[1]
     if kept and kept.a == "buy" then
-        for j = #deals, 1, -1 do if deals[j].id == kept.id and deals[j].src == kept.src then table.remove(deals, j) end end
+        for j = #deals, 1, -1 do if deals[j].id == kept.id and deals[j].var == kept.var and deals[j].src == kept.src then table.remove(deals, j) end end
     end
     -- the most profitable use of the gold: every kind of deal competes, best profit per gold spent first,
     -- taken while the budget lasts (a deal that doesn't fit is passed over for smaller ones)
@@ -705,7 +789,7 @@ local function ImportPlan()
     -- the plan replaces the old plan and the deals found in game: it already weighed them against everything else
     for j = #q.steps, 1, -1 do
         local s = q.steps[j]
-        if s.plan or (s.a == "buy" and (s.src == "snipe" or s.src == "de" or s.src == "vendor")) then table.remove(q.steps, j) end
+        if s.plan or (s.a == "buy" and DEAL[s.src]) then table.remove(q.steps, j) end
     end
     local added, pos = 0, 1
     for _, st in ipairs(p.steps) do
@@ -715,7 +799,7 @@ local function ImportPlan()
             q.vendor[id] = (q.vendor[id] or 0) + qty
             added = added + 1
         elseif ok then
-            table.insert(q.steps, pos, { a = a, id = id, qty = qty, max = tonumber(st.max), price = tonumber(st.price), floor = tonumber(st.floor),
+            table.insert(q.steps, pos, { a = a, id = id, var = type(st.var) == "string" and st.var or nil, qty = qty, max = tonumber(st.max), price = tonumber(st.price), floor = tonumber(st.floor),
                 use = st.use or (a == "buy" and "keep" or nil), value = tonumber(st.value), src = "plan", plan = true,
                 clear = st.clear, why = st.why })
             pos, added = pos + 1, added + 1
@@ -747,8 +831,8 @@ Prepare = function()
         Say("Reading your auctions...", "search")
         return C_Timer.After(1.5, function() if Current() == s then PrepareCancel(s) end end)
     end
-    if s.a == "post" and BagCount(s.id) == 0 then return Drop(s, "not in your bags (bought or cancelled items arrive by mail)") end
-    Say("Checking " .. Name(s.id) .. " on the AH...", "search")
+    if s.a == "post" and BagCount(s.id, s.var) == 0 then return Drop(s, "not in your bags (bought or cancelled items arrive by mail)") end
+    Say("Checking " .. StepName(s) .. " on the AH...", "search")
     Search(s.id, function(res, err)
         if Current() ~= s then return end
         if not res then return Say("Search failed (" .. tostring(err) .. "). Next: try again, Skip: drop it.", "idle") end
@@ -922,6 +1006,7 @@ end
 ---------------------------------------------------------------------------
 -- What the auction house window (AHFrame.lua) shows and calls
 ---------------------------------------------------------------------------
+ns.StepName = StepName
 ns.ItemName, ns.TradeCurrent, ns.TradeParked, ns.OwnAuctions = Name, Current, Parked, OwnAuctions
 ns.NextToDisenchant, ns.CanDisenchant, ns.SetupDisenchantButton = NextToDisenchant, CanDisenchant, SetupDisenchantButton
 function ns.BudgetLeft() return BudgetLeft() end

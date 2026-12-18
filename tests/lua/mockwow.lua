@@ -78,7 +78,7 @@ M.items = {}
 function GetItemInfo(id)
     local i = M.items[tonumber(id)]
     if not i then return nil end
-    return i.name, "|Hitem:" .. id .. "|h[" .. i.name .. "]|h", i.quality or 1, 1, 1, "", "", 20, "", 0, i.sell or 0, i.classID or 7, 0, i.bind or 0
+    return i.name, "|Hitem:" .. id .. "|h[" .. i.name .. "]|h", i.quality or 1, 1, 1, "", "", 20, "", 0, i.sell or 0, i.classID or 7, i.sub or 0, i.bind or 0
 end
 
 -- bags: M.bags[bag][slot] = { id, count }
@@ -86,7 +86,7 @@ M.bags = { [0] = {}, {}, {}, {}, {} }
 NUM_BAG_SLOTS = 4
 C_Container = {
     GetContainerNumSlots = function(bag) return M.bags[bag] and 16 or 0 end,
-    GetContainerItemLink = function(bag, slot) local s = M.bags[bag] and M.bags[bag][slot]; return s and ("|Hitem:" .. s[1] .. "|h[x]|h") end,
+    GetContainerItemLink = function(bag, slot) local s = M.bags[bag] and M.bags[bag][slot]; return s and (s[4] or ("|Hitem:" .. s[1] .. "|h[x]|h")) end,
     GetContainerItemInfo = function(bag, slot) local s = M.bags[bag] and M.bags[bag][slot]; return s and { stackCount = s[2], itemID = s[1], isBound = s[3] or false } end,
     GetContainerNumFreeSlots = function(bag) local n = 16; for _ in pairs(M.bags[bag] or {}) do n = n - 1 end; return n end,
     UseContainerItem = function(bag, slot) table.insert(M.used, { bag, slot }) end,
@@ -112,7 +112,7 @@ C_AuctionHouse = {
     GetNumCommoditySearchResults = function(id) return #(M.listings[id] or {}) end,
     GetNumItemSearchResults = function(key) return #(M.listings[key.itemID] or {}) end,
     GetCommoditySearchResultInfo = function(id, i) local l = M.listings[id][i]; return { unitPrice = l[1], quantity = l[2], numOwnerItems = l.own and l[2] or 0 } end,
-    GetItemSearchResultInfo = function(key, i) local l = M.listings[key.itemID][i]; return { buyoutAmount = l[1], quantity = l[2], auctionID = l[3], containsOwnerItem = l.own } end,
+    GetItemSearchResultInfo = function(key, i) local l = M.listings[key.itemID][i]; return { buyoutAmount = l[1], quantity = l[2], auctionID = l[3], containsOwnerItem = l.own, itemLink = l.link } end,
     StartCommoditiesPurchase = function(id, n) call("StartCommoditiesPurchase", id, n) end,
     ConfirmCommoditiesPurchase = function(id, n) call("ConfirmCommoditiesPurchase", id, n) end,
     CancelCommoditiesPurchase = function() call("CancelCommoditiesPurchase") end,
@@ -125,9 +125,17 @@ C_AuctionHouse = {
     QueryOwnedAuctions = function() end,
     CloseAuctionHouse = function() M.Fire("AUCTION_HOUSE_CLOSED") end,
     GetNumOwnedAuctions = function() return #M.owned end,
-    GetOwnedAuctionInfo = function(i) local o = M.owned[i]; return o and { auctionID = o[1], itemKey = { itemID = o[2] }, quantity = o[3], buyoutAmount = o[4], status = 0 } end,
+    GetOwnedAuctionInfo = function(i) local o = M.owned[i]; return o and { auctionID = o[1], itemKey = { itemID = o[2] }, quantity = o[3], buyoutAmount = o[4], itemLink = o[5], status = 0 } end,
 }
 M.searches = {}
+-- full scan: M.replicate[i] = { name, count, buyout, owner, id, link }; a listing with .late has no link until it was asked for
+M.replicate = {}
+C_AuctionHouse.ReplicateItems = function() C_Timer.After(1, function() M.Fire("REPLICATE_ITEM_LIST_UPDATE") end) end
+C_AuctionHouse.GetNumReplicateItems = function() return #M.replicate end
+C_AuctionHouse.GetReplicateItemInfo = function(i) local r = M.replicate[i + 1]
+    return r[1], nil, r[2], 1, true, 1, "", 0, 0, r[3], 0, nil, nil, r[4], nil, 0, r[5], true end
+C_AuctionHouse.GetReplicateItemLink = function(i) local r = M.replicate[i + 1]; if not r.late then return r[6] end end
+C_Item.RequestLoadItemDataByID = function(id) for _, r in ipairs(M.replicate) do if r[5] == id then r.late = nil end end end
 
 -- mailbox: M.inbox[i] = { money, cod, items }; M.looted records AutoLootMailItem(i)
 M.inbox, M.looted = {}, {}

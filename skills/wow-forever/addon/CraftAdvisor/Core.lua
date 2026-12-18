@@ -6,6 +6,7 @@
 --   Core.lua         shared namespace, state, helpers, settings, event dispatcher
 --   Inventory.lua    bags, bank, location, auction mails
 --   Prices.lua       TSM/Auctionator prices, /ca top
+--   Endings.lua      gear with random endings ("of the Bear"): which one, what it is worth, good ones listed cheap
 --   Professions.lua  recipe scans, /ca update
 --   MarketScan.lua   full AH scan (replicate)
 --   LiveScan.lua     "Refresh my items" (live per-item searches)
