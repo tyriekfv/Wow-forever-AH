@@ -1,0 +1,11 @@
+{
+  "name": "wow-forever",
+  "owner": { "name": "tyriekfv" },
+  "plugins": [
+    {
+      "name": "wow-forever",
+      "source": "./",
+      "description": "WoW Forever crafting and auction house advisor for Claude Code: CraftAdvisor addon, AH price history, craft profit analysis."
+    }
+  ]
+}

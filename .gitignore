@@ -1,0 +1,8 @@
+# Personal data must never be committed: the API key, settings, profile and AH data live outside the repo.
+.bnet-api.json
+*.bnet-api.json
+settings.json
+profile.md
+wow-forever-ah/
+/data/
+*.log

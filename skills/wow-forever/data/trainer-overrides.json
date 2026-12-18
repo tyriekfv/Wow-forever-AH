@@ -1,0 +1,12 @@
+{
+  "_comment": "Facts about recipes checked in game that win over every catalog source (client tables, CraftLib, Recipe Registry). One entry per recipe: spell (id, preferred) or name; skill = skill to learn it; cost = trainer fee as copper or text ('12s', '1g 20s'); trainer = who teaches it; kind = how it is obtained (default trainer when skill, cost or trainer is given; otherwise unchanged); noVendor = vendor name(s) that do NOT sell the pattern in game (removed from the QuestieDB list); vendor = [{ n name, z zone, f A|H|AH }] sellers confirmed in game or by players on the web (added to the list); src = where the fact comes from. Read every time analyze.ps1 runs: no rebuild needed. A name/spell no recipe has is listed in the CATALOG line.",
+  "recipes": [
+    { "spell": 7151, "name": "Barbaric Shoulders", "skill": 150, "cost": "12s", "trainer": "Una (Thunder Bluff)", "checked": "2026-11-30" },
+    { "spell": 9196, "name": "Dusky Leather Armor", "skill": 150, "cost": "15s", "trainer": "Una (Thunder Bluff)", "checked": "2026-11-30" },
+    { "spell": 1255075, "name": "Mender's Leather Belt", "skill": 150, "cost": "20s", "checked": "2026-11-30" },
+    { "spell": 1255081, "name": "Prowler's Leather Belt", "skill": 150, "cost": "20s", "checked": "2026-11-30" },
+    { "spell": 1255077, "name": "Skirmisher's Leather Belt", "skill": 150, "cost": "20s", "checked": "2026-11-30" },
+    { "spell": 1255080, "name": "Skulker's Leather Belt", "skill": 150, "cost": "20s", "checked": "2026-11-30" },
+    { "spell": 23399, "name": "Barbaric Bracers", "noVendor": ["Joseph Moore"], "checked": "2026-12-01" }
+  ]
+}

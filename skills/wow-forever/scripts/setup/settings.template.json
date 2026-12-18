@@ -1,0 +1,20 @@
+{
+  "_comment": "WoW Forever tools settings. setup.ps1 copies this to %USERPROFILE%\\wow-forever-ah\\settings.json. Edit that copy; paths may use %ENV% variables.",
+
+  "wowPath": "",
+
+  "_faction": "H or A (optional): analyze -Learn then skips recipe vendors of the other faction.",
+  "faction": "",
+
+  "_cloud": "AH data (latest.json, history, items.json) is collected every hour for EU auction house 113 by github.com/<repo> and published in its release <tag>; scripts\\data\\sync.ps1 downloads it (analyze -Refresh runs it).",
+  "cloud": { "repo": "Yborshik/wow-forever-data", "tag": "ah-latest", "house": 113, "region": "eu" },
+
+  "dataDir": "%USERPROFILE%\\wow-forever-ah\\data",
+
+  "_history": "historyHourlyDays: how many days of hourly rows the cloud keeps before compacting them to daily (must match the collector). historyDailyDays: how long game-scan history is kept.",
+  "historyHourlyDays": 7,
+  "historyDailyDays": 365,
+
+  "_gameScans": "In-game market scans are archived into dataDir\\game-scans after each Reload: full scan files for gameScanDays, price/seller history for historyDailyDays.",
+  "gameScanDays": 30
+}
