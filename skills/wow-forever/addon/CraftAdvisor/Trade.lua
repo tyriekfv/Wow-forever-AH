@@ -60,9 +60,18 @@ local function Remove(step)
 end
 local BagCount
 -- a post step waiting for items that come by mail (bought, or cancelled) is parked until they are in the bags
+-- a post of items that come by mail (bought, or a cancelled auction) waits while none of them are in the bags;
+-- with some in the bags it posts those and the rest waits
 local function Parked(s) return s.a == "post" and s.mail and BagCount(s.id) == 0 end
+-- the order a trip runs in: every buy first, then cancels, then posts of what is in the bags;
+-- what came by mail is posted after one visit to the mailbox
+local ORDER = { buy = 1, cancel = 2, post = 3 }
 local function Current()
-    for _, s in ipairs(Q().steps) do if not Parked(s) then return s end end
+    local best
+    for _, s in ipairs(Q().steps) do
+        if not Parked(s) and (not best or (ORDER[s.a] or 9) < (ORDER[best.a] or 9)) then best = s end
+    end
+    return best
 end
 local function NumParked()
     local n = 0
@@ -277,8 +286,8 @@ local function Bought(step, n, paid)
         -- resell it: one post step per item, at the end of the queue
         local post
         for _, s in ipairs(q.steps) do if s.a == "post" and s.id == id and s.src == "resell" then post = s end end
-        if post then post.qty = post.qty + n
-        else table.insert(q.steps, { a = "post", id = id, qty = n, price = step.value, src = "resell", mail = true,
+        if post then post.qty, post.mail, post.t = post.qty + n, true, time()
+        else table.insert(q.steps, { a = "post", id = id, qty = n, price = step.value, src = "resell", mail = true, t = time(),
             why = "resell (bought at " .. Money(paid / n) .. ")" }) end
     end
     step.qty = step.qty - n
@@ -481,7 +490,7 @@ local function Cancelled(auctionID)
     s.qty = (s.qty or 1) - 1
     if s.auction or s.qty <= 0 then Remove(s) end
     if s.repost ~= false then
-        table.insert(Q().steps, { a = "post", id = s.id, qty = p.qty, price = s.price, floor = s.floor, src = "undercut", mail = true,
+        table.insert(Q().steps, { a = "post", id = s.id, qty = p.qty, price = s.price, floor = s.floor, src = "undercut", mail = true, t = time(),
             why = "repost after cancel" })
     end
     Note("cancelled " .. Name(s.id) .. ".")
@@ -689,7 +698,7 @@ Prepare = function()
     local s = Current()
     if not s then
         local parked = NumParked()
-        if parked > 0 then return Say(string.format("%d post(s) wait for items in your mailbox. Collect them, come back, press Next.", parked), "idle") end
+        if parked > 0 then return Say(string.format("Buys done. Go to the mailbox and press Collect all, then come back and press Next: %d post(s) wait for those items.", parked), "idle") end
         return Say("Queue empty. Scan market (and TSM), Save + Reload, then ask Claude for a plan.", "idle")
     end
     if not ns.ahOpen then return Say("Open the auction house.", "idle") end
@@ -813,7 +822,7 @@ function ns.CollectMail()
     local function step()
         if not mail.busy or not mail.open then mail.busy = false; return end
         if i < 1 then
-            mail.busy = false
+            mail.busy = false; Q().mailVisit = time()
             print(string.format("|cff33ff99CraftAdvisor|r mail collected: %s gold, %d item(s)%s.", Money(GetMoney() - startMoney), mail.items,
                 mail.skipped > 0 and string.format(", %d cash-on-delivery mail(s) left alone", mail.skipped) or ""))
             return Refresh()
@@ -1075,6 +1084,6 @@ ns.On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _)
 end)
 ns.On("MERCHANT_SHOW", function() pcall(ShowMerchantButton) end)
 ns.On("MAIL_SHOW", function() mail.open = true; pcall(ShowMailButton) end)
-ns.On("MAIL_CLOSED", function() mail.open, mail.busy = false, false; if mailBtn then mailBtn:Hide() end end)
+ns.On("MAIL_CLOSED", function() mail.open, mail.busy = false, false; Q().mailVisit = time(); Refresh(); if mailBtn then mailBtn:Hide() end end)
 ns.On("MERCHANT_CLOSED", function() if merchantBtn then merchantBtn:Hide() end end)
 ns.On("BAG_UPDATE_DELAYED", Refresh)

@@ -81,7 +81,7 @@ check("quote above max: purchase cancelled, nothing confirmed", M.Last()[1] == "
 M.listings[2318] = { { 6500, 10 } }
 M.Run(5)
 check("nothing at or below max now: step dropped", #q.steps == 1 and q.steps[1].a == "post", #q.steps)
-check("the resale post waits for the mailbox instead of being dropped", ns.trade.text:find("wait for items in your mailbox"), ns.trade.text)
+check("the resale post waits for the mailbox instead of being dropped", ns.trade.text:find("Go to the mailbox and press Collect all"), ns.trade.text)
 
 io.write("posting at market: cheaper listings bought out first when that pays\n")
 M.bags[0][1] = { 2318, 18 }   -- taken from the mailbox
@@ -123,8 +123,9 @@ M.bags[0][2] = { 4306, 20 }
 q.steps = { { a = "post", id = 4306, qty = 20, src = "plan", plan = true },
             { a = "buy", id = 2318, qty = 8, max = 10000, src = "plan", plan = true, use = "keep" } }   -- reserves 80000
 M.listings[4306] = { { 1500, 30 }, { 2100, 40 } }   -- buyout would cost 45000 > 100000 - 80000
+M.listings[2318] = { { 9000, 10 } }
 ns.TradePrepare(); M.Run(5)
-check("buyout would eat the money a later plan buy needs: post at market instead", ns.trade.text:find("POST 20 x Silk Cloth") and ns.trade.text:find("only"), ns.trade.text)
+check("every buy runs before any post: the plan buy is first", ns.trade.text:find("BUY 8 x Light Leather"), ns.trade.text)
 q.steps = { { a = "buy", id = 4306, qty = 30, max = 1500, src = "snipe", use = "resell" },
             { a = "buy", id = 2318, qty = 8, max = 10000, src = "plan", plan = true, use = "keep" } }
 local savedBudget = ns.budget; ns.budget = 1000000; ns.spent = 0
