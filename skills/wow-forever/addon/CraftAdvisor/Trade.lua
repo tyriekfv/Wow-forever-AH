@@ -373,20 +373,22 @@ end
 local function Duration() local d = tonumber(Settings().postDuration) or 2; return math.max(1, math.min(3, d)) end
 
 -- Other players' listings below the market price: one buy step that clears them all, or nil and why not.
--- Worth it when every one can be bought (gear: one item per auction), reselling them all at market still pays
--- after the AH cut, and the whole cost fits the budget.
+-- Worth it when every one can be bought (gear: one item per auction), reselling them all still pays after the AH
+-- cut at what buyers really pay (ns.ResaleValue: the market value, or the region sale average when lower), and the
+-- whole cost fits the budget. What is bought is still posted at market.
 local function ClearStep(id, rows, market, isCommodity, plan)
     local qty, cost, gain, top = 0, 0, 0, 0
+    local real = ns.ResaleValue(id, market)
     for _, r in ipairs(rows) do
         if r[1] >= market then break end
         if not isCommodity and (r[2] ~= 1 or not r[3]) then return nil, "some are stacks that cannot be bought one by one", 0 end
         qty, cost, top = qty + r[2], cost + r[1] * r[2], r[1]
-        gain = gain + (market * (1 - AH_CUT) - r[1]) * r[2]
+        gain = gain + (real * (1 - AH_CUT) - r[1]) * r[2]
     end
     if qty == 0 then return nil, nil, 0 end
     local step = { a = "buy", id = id, qty = qty, max = top, use = "resell", value = market, src = "clear", plan = plan,
         why = string.format("buy out %d below market %s (cost %s, resale gain %s)", qty, Money(market), Money(cost), Money(gain)) }
-    if gain < 0 then return nil, string.format("reselling them at market would lose %s", Money(-gain)), qty end
+    if gain < 0 then return nil, string.format("reselling them %s would lose %s", real < market and "at the " .. Money(real) .. " buyers really pay" or "at market", Money(-gain)), qty end
     -- they must actually sell: no buyouts of slow sellers, nor of more than about a day of region sales
     local sells, perDay = SellsWell(id)
     if not sells then return nil, perDay and "it sells slowly (TSM sale rate / sold per day)" or "no TSM sales data for it", qty end

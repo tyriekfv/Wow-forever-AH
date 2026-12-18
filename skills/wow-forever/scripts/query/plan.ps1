@@ -62,6 +62,9 @@ if ($Draft) {
     $minRate = (SetNum 'minSaleRate' 10) / 100; $minDay = SetNum 'minSoldDay' 1
     # TSM region sales: sale rate (0-1) and sold per day; $null when TSM had none
     function Sales($i) { if ($i -and $null -ne $i['saleRate']) { @([double]$i['saleRate'], [double]$i['soldDay']) } }
+    # what a resale is really worth: what buyers pay (TSM region sale average) when that is below the market value;
+    # a few joke listings can pull the market value of a cheap item up tenfold
+    function RealValue($i, $mkt) { if ($i -and $i['saleAvg']) { [Math]::Min($mkt, [double]$i['saleAvg']) } else { $mkt } }
     function SellsWell($sv) { $sv -and $sv[0] -ge $minRate -and $sv[1] -ge $minDay }
     function SalesTxt($sv) { if ($sv) { '{0:0}% sell, {1:0.#}/day' -f ($sv[0] * 100), $sv[1] } else { 'no TSM sales data' } }
     $keep = @{}
@@ -103,17 +106,18 @@ if ($Draft) {
         foreach ($p in $postIds.Values) {
             $e = $scan['items'][[string]$p.id]; if (-not $e) { continue }
             $q = 0; $cost = 0; $gain = 0; $top = 0
+            $real = RealValue (Info $d $p.id) $p.market
             foreach ($m in [regex]::Matches([string]$e['ladder'], '(\d+):(\d+)')) {
                 $u = [double]$m.Groups[1].Value; $n2 = [int]$m.Groups[2].Value
                 if ($u -ge $p.market) { break }
-                $q += $n2; $cost += $u * $n2; $gain += ($p.market * (1 - $cut) - $u) * $n2; $top = $u
+                $q += $n2; $cost += $u * $n2; $gain += ($real * (1 - $cut) - $u) * $n2; $top = $u
             }
             if ($q -le 0) { continue }
             # bought to resell: it must sell, and not more than about a day of region sales
             if (-not (SellsWell $p.sales)) { $notes[$p.id] = "$q below market: not bought out, $(SalesTxt $p.sales)"; continue }
             if ($q -gt [Math]::Max(1, [Math]::Floor($p.sales[1]))) { $notes[$p.id] = "$q below market: not bought out, more than a day of sales ($(SalesTxt $p.sales))"; continue }
             $dq = Deposit $d $p.id $q
-            $opts += [pscustomobject]@{ id = $p.id; q = $q; cost = $cost + $dq; need = $top * $q + $dq; gain = $gain - $dq; top = $top; market = $p.market; spend = $cost }
+            $opts += [pscustomobject]@{ id = $p.id; q = $q; cost = $cost + $dq; need = $top * $q + $dq; gain = $gain - $dq; top = $top; market = $p.market; spend = $cost; real = $real }
         }
     }
     # deals anywhere in the scan (same rules as the addon's Find deals): snipes to resell at market, disenchant buys,
@@ -147,9 +151,7 @@ if ($Draft) {
             if ($vs -gt 0) { $uses.vendor = { param($p) $vs - $p } }
             if ($canDE -and $isGear -and $q2 -ge 2 -and $q2 -le 4 -and $dev -gt 0) { $uses.de = { param($p) $dev * (1 - $cut) - $p } }
             $sv = Sales $i
-            # a snipe is worth what buyers really pay (TSM region sale average) when that is below the market value:
-            # a few joke listings can pull the market value of a cheap item up tenfold
-            $real = if ($i -and $i['saleAvg']) { [Math]::Min($mkt, [double]$i['saleAvg']) } else { $mkt }
+            $real = RealValue $i $mkt
             if ($mkt -gt 0 -and (SellsWell $sv)) { $uses.snipe = { param($p) if ($p -le $real * $snipePct) { $real * (1 - $cut) - $p } else { 0 } } }
             elseif ($mkt -gt 0) { $chk.slow++ }
             $capDay = if ($sv) { [Math]::Max(1, [Math]::Floor($sv[1])) } else { 0 }
@@ -187,7 +189,7 @@ if ($Draft) {
     $buys = @{}; $deals = @(); $dealSkip = 0; $dealSpend = 0; $dealGain = 0
     foreach ($o in @($opts | Sort-Object @{ e = { if ($_.cost -gt 0) { $_.gain / $_.cost } else { 0 } } } -Descending)) {
         if (-not $o.kind) {
-            if ($o.gain -le 0) { $notes[$o.id] = "$($o.q) below market: buyout would not pay"; continue }
+            if ($o.gain -le 0) { $notes[$o.id] = "$($o.q) below market: buyout would not pay$(if ($o.real -lt $o.market) { ", buyers really pay $(Fmt $o.real)" })"; continue }
             if ($o.need -gt $budget) { $notes[$o.id] = "$($o.q) below market: buyout $(Fmt $o.spend) does not fit the budget"; continue }
             $budget -= $o.need; $buys[$o.id] = $o; continue
         }

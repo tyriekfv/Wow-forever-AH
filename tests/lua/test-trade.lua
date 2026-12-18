@@ -122,6 +122,16 @@ check("no buy step added", #q.steps == 1 and q.steps[1].a == "post")
 M.listings[4306] = { { 1, 1 }, { 2100, 40 } }
 ns.TradePrepare(); M.Run(5)
 check("a 1c troll listing is bought out, not followed down", q.steps[1].a == "buy" and q.steps[1].max == 1, q.steps[1].a)
+q.steps = { { a = "post", id = 4306, qty = 20, src = "resell" } }
+tsm.DBRegionSaleAvg = { [4306] = 1000 }
+M.listings[4306] = { { 1200, 10 }, { 2100, 40 } }   -- pays at market 20s, loses at the 10s buyers really pay
+ns.TradePrepare(); M.Run(5)
+check("buyout that only pays at an inflated market: not bought, still posted at market", #q.steps == 1 and ns.trade.text:find("POST 20 x Silk Cloth")
+    and ns.trade.text:find("market 2000") and ns.trade.text:find("buyers really pay"), ns.trade.text)
+M.listings[4306] = { { 500, 10 }, { 2100, 40 } }
+ns.TradePrepare(); M.Run(5)
+check("cheaper than buyers really pay: bought out, to resell at market", q.steps[1].a == "buy" and q.steps[1].max == 500 and q.steps[1].value == 2000, q.steps[1].a)
+tsm.DBRegionSaleAvg = nil
 q.steps = {}; M.bags[0][2] = nil
 
 io.write("the plan can always be completed: its later buys are reserved\n")

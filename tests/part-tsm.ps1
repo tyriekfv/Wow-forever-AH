@@ -69,3 +69,14 @@ CheckMatch 'draft: a deal that only fits at the listed prices is left out' (Run 
 $out = Snipe '2000:10,6000:9' 19 '["saleAvg"] = 2500'
 CheckMatch 'snipe: buyers pay 25s, so 20s is not cheap whatever the market value says' $out '0 found; .*; 0 look cheap'
 CheckMatch 'snipe: profit at the price really paid' (Snipe '1000:10,6000:9' 19 '["saleAvg"] = 2500') 'Iron Bar\s+10\s+1g00s\s+1g36s\s+snipe'
+
+# the same check for buyouts: 5 bars in the bags to post at 50s, 10 listed at 30s by others
+Write-Host 'plan.ps1 (buyouts at what buyers really pay)'
+function Buyout([string]$extra) {
+    $null = Snipe '3000:10,6000:9' 19 $extra
+    (Get-Content $tg -Raw).Replace('["bags"] = { }', '["bags"] = { [3575] = 5 }') | Set-Content $tg -Encoding ASCII
+    Run 'query\plan.ps1' @('-Draft', '-File', $tg, '-Out', $dj, '-Settings', $ks)
+}
+CheckMatch 'buyout: pays at market' (Buyout '') 'Iron Bar\s+5\s+2g50s\s+buy out 10 below market for 3g00s'
+CheckMatch 'buyout: buyers pay 25s, so it would lose; still posted at market' (Buyout '["saleAvg"] = 2500') 'Iron Bar\s+5\s+2g50s\s+post at market \(10 below market: buyout would not pay, buyers really pay 25s00c\)'
+CheckMatch 'buyout: a sale average above market changes nothing' (Buyout '["saleAvg"] = 9000') 'buy out 10 below market for 3g00s .gain about 1g73s'
