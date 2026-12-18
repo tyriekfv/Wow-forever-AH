@@ -1,0 +1,910 @@
+-- CraftAdvisor: trade queue at the auction house.
+--
+-- ONE press of Next (the button or its key binding) = ONE auction house action: buy, post or cancel.
+-- WoW allows these protected calls only from a click / key press, one per press, and this file never
+-- makes them any other way (no loops, no timers). Everything else (live searches, reading bags) is
+-- ordinary addon work, done in between so that Next always has a checked action ready.
+--
+-- Steps (CraftAdvisorDB.queue.steps, kept across Reloads) come from:
+--   plan     the plan Claude wrote (Plan.lua, loaded on login / Reload)
+--   snipe    listings far below market value in the last market scan (resold afterwards)
+--   de       gear cheaper than its disenchant value (TSM "Destroy"), if this character can disenchant
+--   vendor   listings cheaper than a merchant pays for them
+--   undercut own auctions someone listed cheaper (cancel, then repost)
+--   resell   items bought through the queue (and enchanting mats) to post
+-- Before every action the item is searched live and the action is offered only if the live listing
+-- still meets the step's limit (buy: at or below max; post: not below the floor).
+local _, ns = ...
+local AH_CUT = ns.AH_CUT
+local Settings = ns.Settings
+
+local DISENCHANT = 13262
+local SPACING = 1.5            -- seconds between two of our searches (shared AH request channel)
+local SEARCH_TIMEOUT, SEARCH_TRIES, KEY_WAIT = 6, 3, 15
+local ACTION_TIMEOUT = 8       -- seconds to wait for the server to confirm an action
+local LIST_ROWS = 8
+
+local GetNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+local GetSlotLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
+local UseSlot = (C_Container and C_Container.UseContainerItem) or UseContainerItem
+
+-- enchanting materials of the original game (dusts, essences, shards, Nexus Crystal): "Post resale items" includes them
+local ENCHANT_MATS = {}
+for _, id in ipairs({ 10940, 11083, 11137, 11176, 16204, 10938, 10939, 10998, 11082, 11134, 11135, 11174, 11175, 16202, 16203,
+    10978, 11084, 11138, 11139, 11177, 11178, 14343, 14344, 20725 }) do ENCHANT_MATS[id] = true end
+
+local function Money(c) return ns.Money(c and math.floor(c + 0.5)) end
+local function Name(id) return (GetItemInfo(id)) or ("item " .. tostring(id)) end
+
+---------------------------------------------------------------------------
+-- Queue (saved)
+---------------------------------------------------------------------------
+local function Q()
+    local q = CraftAdvisorDB.queue
+    if type(q) ~= "table" then q = {}; CraftAdvisorDB.queue = q end
+    q.steps = q.steps or {}
+    q.resell = q.resell or {}   -- [id] = qty bought through the queue to resell on the AH
+    q.vendor = q.vendor or {}   -- [id] = qty bought to sell to a merchant
+    q.de = q.de or {}           -- [id] = qty bought to disenchant
+    q.cost = q.cost or {}       -- [id] = { qty, paid } bought through the queue (cost basis for floors)
+    return q
+end
+ns.TradeQueue = Q
+
+local function Remove(step)
+    local steps = Q().steps
+    for i, s in ipairs(steps) do if s == step then table.remove(steps, i); return end end
+end
+local BagCount
+-- a post step waiting for items that come by mail (bought, or cancelled) is parked until they are in the bags
+local function Parked(s) return s.a == "post" and s.mail and BagCount(s.id) == 0 end
+local function Current()
+    for _, s in ipairs(Q().steps) do if not Parked(s) then return s end end
+end
+local function NumParked()
+    local n = 0
+    for _, s in ipairs(Q().steps) do if Parked(s) then n = n + 1 end end
+    return n
+end
+
+---------------------------------------------------------------------------
+-- Prices
+---------------------------------------------------------------------------
+local function Tsm(src, id) if ns.HasTSM() and ns.TsmPrice then return ns.TsmPrice(src, id) end end
+
+-- market value of an item and where it came from: TSM market / historical, else the median of the last scan
+function ns.ValueOf(id)
+    local v = Tsm("DBMarket", id) or Tsm("DBHistorical", id)
+    if v then return v, "TSM" end
+    local m = CraftAdvisorDB.market
+    local it = m and m.latest and m.latest.items and m.latest.items[id]
+    if it and (it.q or 0) >= 10 and (it.n or 0) >= 3 and it.med then return it.med, "scan" end
+end
+
+local function VendorSell(id) return select(11, GetItemInfo(id)) or 0 end
+local function CanDisenchant() return (IsPlayerSpell and IsPlayerSpell(DISENCHANT)) or (IsSpellKnown and IsSpellKnown(DISENCHANT)) or false end
+
+-- lowest price an item may be posted at: cost basis + the AH cut, and never less than a merchant pays
+local function Floor(id, given)
+    local f = math.ceil(VendorSell(id) / (1 - AH_CUT))
+    local c = Q().cost[id]
+    if c and c.qty > 0 then f = math.max(f, math.ceil(c.paid / c.qty / (1 - AH_CUT)) + 1) end
+    return math.max(f, given or 0)
+end
+
+---------------------------------------------------------------------------
+-- Bags
+---------------------------------------------------------------------------
+local function SlotCount(bag, slot)
+    if C_Container and C_Container.GetContainerItemInfo then
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        return info and info.stackCount or 0
+    end
+    local _, count = GetContainerItemInfo(bag, slot)
+    return count or 0
+end
+-- every bag slot holding the item: { {bag, slot, count}, ... }
+local function Slots(id)
+    local out = {}
+    for bag = 0, (NUM_BAG_SLOTS or 4) do
+        for slot = 1, (GetNumSlots(bag) or 0) do
+            if ns.ItemIDFromLink(GetSlotLink(bag, slot)) == id then table.insert(out, { bag, slot, SlotCount(bag, slot) }) end
+        end
+    end
+    return out
+end
+BagCount = function(id)
+    local n = 0
+    for _, s in ipairs(Slots(id)) do n = n + s[3] end
+    return n
+end
+
+---------------------------------------------------------------------------
+-- Live search of one item (not a protected call; paced, retried like LiveScan.lua)
+-- cb(res, err): res = { commodity = bool, rows = { { unit, qty, auctionID? } } } of OTHER players' listings, cheapest first
+---------------------------------------------------------------------------
+local S = { cur = nil, lastSend = 0, backoff = 0 }
+local ORDER = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0
+
+local function Search(id, cb)
+    local AH = C_AuctionHouse
+    local c = { id = id, key = AH.MakeItemKey(id), started = GetTime(), tries = 0 }
+    S.cur = c
+    c.finish = function(res, err) if S.cur == c then S.cur = nil; cb(res, err) end end
+    local function gate(fn)
+        local function try()
+            if S.cur ~= c then return end
+            if not ns.ahOpen then return c.finish(nil, "AH closed") end
+            local now = GetTime()
+            if now - S.lastSend < SPACING or now < S.backoff or (AH.IsThrottledMessageSystemReady and not AH.IsThrottledMessageSystemReady()) then
+                return C_Timer.After(0.2, try)
+            end
+            S.lastSend = now
+            local ok, err = pcall(fn)
+            if not ok then c.finish(nil, tostring(err)) end
+        end
+        try()
+    end
+    c.send = function()
+        if S.cur ~= c then return end
+        if not ns.ahOpen then return c.finish(nil, "AH closed") end
+        -- the server ignores searches for an item whose key info isn't cached yet; asking starts the loading
+        if not AH.GetItemKeyInfo(c.key) then
+            if GetTime() - c.started > KEY_WAIT then return c.finish(nil, "no item info") end
+            return C_Timer.After(0.2, c.send)
+        end
+        gate(function()
+            c.sent = true
+            local try = c.tries
+            AH.SendSearchQuery(c.key, { { sortOrder = ORDER, reverseSort = false } }, false)
+            C_Timer.After(SEARCH_TIMEOUT, function() if S.cur == c and c.tries == try and not c.got then c.retry() end end)
+        end)
+    end
+    c.retry = function()
+        c.tries = c.tries + 1
+        if c.tries >= SEARCH_TRIES then return c.finish(nil, "no answer from the AH") end
+        c.sent = false
+        c.send()
+    end
+    c.send()
+end
+
+local function OnSearchResults(isCommodity, ref)
+    local c = S.cur
+    if not (c and c.sent) then return end
+    local AH = C_AuctionHouse
+    local id = isCommodity and ref or (type(ref) == "table" and ref.itemID)
+    if id ~= c.id then return end
+    local has = AH.HasSearchResults(c.key)
+    local full = isCommodity and AH.HasFullCommoditySearchResults(id) or (not isCommodity and AH.HasFullItemSearchResults(c.key))
+    local n = (isCommodity and AH.GetNumCommoditySearchResults(id) or AH.GetNumItemSearchResults(c.key)) or 0
+    if not has or (not full and n == 0) then return c.retry() end
+    local rows = {}
+    for i = 1, n do
+        if isCommodity then
+            local r = AH.GetCommoditySearchResultInfo(id, i)
+            if r and r.unitPrice and (r.quantity or 0) > 0 then
+                local qty = r.quantity - (r.numOwnerItems or 0)   -- a price row can hold some of our own units
+                if qty > 0 then table.insert(rows, { r.unitPrice, qty }) end
+            end
+        else
+            -- non-commodity: buyoutAmount is per unit (see LiveScan.lua); rows without a buyout are bid-only
+            local r = AH.GetItemSearchResultInfo(c.key, i)
+            if r and r.buyoutAmount and r.buyoutAmount > 0 and (r.quantity or 0) > 0 and not r.containsOwnerItem then
+                table.insert(rows, { r.buyoutAmount, r.quantity, r.auctionID })
+            end
+        end
+    end
+    table.sort(rows, function(x, y) return x[1] < y[1] end)
+    c.got = true
+    c.finish({ commodity = isCommodity, rows = rows })
+end
+
+---------------------------------------------------------------------------
+-- Executor state. UI reads T.phase / T.text / T.msg.
+--   idle     nothing ready (press Next to (re)check the current step)
+--   search   checking the current step on the AH
+--   ready    an action is ready: Next does it
+--   quote    commodity purchase started, waiting for the server's price
+--   confirm  price OK: Next confirms the purchase
+--   wait     action sent, waiting for the server
+--   job      the undercut check is running
+---------------------------------------------------------------------------
+local T = { phase = "idle", text = "", msg = "", fn = nil, pending = nil }
+ns.trade = T
+ns.spent, ns.budget = 0, 0
+local Refresh = function() if ns.TradeRefresh then pcall(ns.TradeRefresh) end end
+local Prepare
+
+local function Say(text, phase) T.text = text; T.phase = phase or T.phase; Refresh() end
+local function Ready(text, fn) T.fn = fn; Say(text, "ready") end
+local function Note(msg) T.msg = msg; print("|cff33ff99CraftAdvisor|r " .. msg); Refresh() end
+local function PrepareSoon(delay) C_Timer.After(delay or 0.3, function() if T.phase ~= "job" then Prepare() end end) end
+
+-- drop the current step with a reason and go on with the next one
+local function Drop(step, why)
+    Remove(step)
+    Note(Name(step.id) .. ": " .. why .. " - skipped.")
+    PrepareSoon()
+end
+
+local function BudgetLeft() return math.max(0, ns.budget - ns.spent) end
+
+-- an action ran out of time without a server answer: check the step again
+local function ArmTimeout(p)
+    C_Timer.After(ACTION_TIMEOUT, function()
+        if T.pending == p then
+            T.pending = nil
+            Note("no confirmation from the server for " .. Name(p.step.id) .. " - checking again")
+            Prepare()
+        end
+    end)
+end
+
+local function Bought(step, n, paid)
+    local q, id = Q(), step.id
+    ns.spent = ns.spent + paid
+    local c = q.cost[id] or { qty = 0, paid = 0 }
+    c.qty, c.paid = c.qty + n, c.paid + paid
+    q.cost[id] = c
+    local use = step.use or "keep"
+    if use == "vendor" then q.vendor[id] = (q.vendor[id] or 0) + n
+    elseif use == "de" then q.de[id] = (q.de[id] or 0) + n
+    elseif use == "resell" then
+        q.resell[id] = (q.resell[id] or 0) + n
+        -- resell it: one post step per item, at the end of the queue
+        local post
+        for _, s in ipairs(q.steps) do if s.a == "post" and s.id == id and s.src == "resell" then post = s end end
+        if post then post.qty = post.qty + n
+        else table.insert(q.steps, { a = "post", id = id, qty = n, price = step.value, src = "resell", mail = true,
+            why = "resell (bought at " .. Money(paid / n) .. ")" }) end
+    end
+    step.qty = step.qty - n
+    Note(string.format("bought %d x %s for %s.", n, Name(id), Money(paid)))
+    if step.qty <= 0 then Remove(step) end
+end
+
+---------------------------------------------------------------------------
+-- Buying
+---------------------------------------------------------------------------
+local function PrepareBuy(s, res)
+    local rows = res.rows
+    if res.commodity then
+        local n, cost = 0, 0
+        for _, r in ipairs(rows) do
+            if r[1] > s.max then break end
+            local take = math.min(r[2], s.qty - n)
+            n, cost = n + take, cost + take * r[1]
+            if n >= s.qty then break end
+        end
+        if n == 0 then return Drop(s, "none at or below " .. Money(s.max) .. " now (cheapest " .. (rows[1] and Money(rows[1][1]) or "none") .. ")") end
+        if cost > BudgetLeft() then return Say("Over budget: " .. Money(cost) .. " needed, " .. Money(BudgetLeft()) .. " left. Skip it or raise the budget.", "idle") end
+        Ready(string.format("BUY %d x %s\nfor %s (%s each, max %s)", n, Name(s.id), Money(cost), Money(cost / n), Money(s.max)), function()
+            ns.LedgerTag(s.src, s.id, 30)
+            T.pending = { kind = "quote", step = s, n = n }
+            ArmTimeout(T.pending)
+            C_AuctionHouse.StartCommoditiesPurchase(s.id, n)
+            Say("Waiting for the server's price...", "quote")
+        end)
+    else
+        local pick
+        for _, r in ipairs(rows) do
+            if r[1] > s.max then break end
+            if r[2] == 1 and r[3] then pick = r; break end   -- one item per auction (gear); stacks of gear-type items are skipped
+        end
+        if not pick then return Drop(s, "no single listing at or below " .. Money(s.max) .. " now (cheapest " .. (rows[1] and Money(rows[1][1]) or "none") .. ")") end
+        if pick[1] > BudgetLeft() then return Say("Over budget: " .. Money(pick[1]) .. " needed, " .. Money(BudgetLeft()) .. " left. Skip it or raise the budget.", "idle") end
+        Ready(string.format("BUY %s\nfor %s (max %s)", Name(s.id), Money(pick[1]), Money(s.max)), function()
+            ns.LedgerTag(s.src, s.id)
+            T.pending = { kind = "itembuy", step = s, price = pick[1] }
+            ArmTimeout(T.pending)
+            C_AuctionHouse.PlaceBid(pick[3], pick[1])
+            Say("Buying...", "wait")
+        end)
+    end
+end
+
+-- commodity purchase: the server quotes the real price before we confirm
+local function OnQuote(unit, total)
+    local p = T.pending
+    if not (p and p.kind == "quote") then return end
+    local s = p.step
+    if (unit or 0) > s.max then
+        T.pending = nil
+        pcall(C_AuctionHouse.CancelCommoditiesPurchase)
+        Note(string.format("%s: price went up to %s each (max %s) - not bought.", Name(s.id), Money(unit), Money(s.max)))
+        return PrepareSoon(1)
+    end
+    T.pending = { kind = "confirmwait", step = s, n = p.n, total = total }
+    Ready(string.format("CONFIRM: buy %d x %s\nfor %s (%s each)", p.n, Name(s.id), Money(total), Money(unit)), function()
+        local c = T.pending
+        if not (c and c.kind == "confirmwait") then return Prepare() end
+        c.kind = "confirm"
+        ArmTimeout(c)
+        ns.LedgerTag(s.src, s.id)
+        C_AuctionHouse.ConfirmCommoditiesPurchase(s.id, c.n)
+        Say("Buying...", "wait")
+    end)
+    T.phase = "confirm"
+end
+
+---------------------------------------------------------------------------
+-- Posting
+---------------------------------------------------------------------------
+local function Duration() local d = tonumber(Settings().postDuration) or 2; return math.max(1, math.min(3, d)) end
+
+local function PreparePost(s, res)
+    local inBags = BagCount(s.id)
+    if inBags == 0 then return Drop(s, "not in your bags (bought or cancelled items arrive by mail)") end
+    local low = res.rows[1] and res.rows[1][1]
+    local floor = Floor(s.id, s.floor)
+    -- never follow a troll / mistake listing down: at least minPostPct of the market value
+    local value = ns.ValueOf(s.id)
+    if value then floor = math.max(floor, math.floor(value * (tonumber(Settings().minPostPct) or 60) / 100)) end
+    local price
+    if low then price = low - 1 else price = s.price or ns.ValueOf(s.id) end
+    if not price then return Drop(s, "no price known and nobody else is selling it") end
+    if price < floor then
+        return Drop(s, string.format("cheapest on the AH is %s, below your floor %s: kept", Money(low), Money(floor)))
+    end
+    local dur = Duration()
+    if res.commodity then
+        local n = math.min(s.qty, inBags)
+        local okD, dep = pcall(C_AuctionHouse.CalculateCommodityDeposit, s.id, dur, n)
+        Ready(string.format("POST %d x %s\nat %s each (%s total, deposit %s)%s", n, Name(s.id), Money(price), Money(price * n),
+            okD and Money(dep) or "?", low and "" or "\nnobody else is selling it"), function()
+            local slot = Slots(s.id)[1]
+            if not slot then return Prepare() end
+            local loc = ItemLocation:CreateFromBagAndSlot(slot[1], slot[2])
+            ns.LedgerTag("deposit", s.id)
+            T.pending = { kind = "post", step = s, n = n, price = price }
+            ArmTimeout(T.pending)
+            C_AuctionHouse.PostCommodity(loc, dur, n, price)
+            Say("Posting...", "wait")
+        end)
+    else
+        -- gear and other non-commodities: one item per auction, one per press
+        Ready(string.format("POST %s\nat %s%s", Name(s.id), Money(price), low and "" or "\nnobody else is selling it"), function()
+            local slot = Slots(s.id)[1]
+            if not slot then return Prepare() end
+            local loc = ItemLocation:CreateFromBagAndSlot(slot[1], slot[2])
+            ns.LedgerTag("deposit", s.id)
+            T.pending = { kind = "post", step = s, n = 1, price = price }
+            ArmTimeout(T.pending)
+            C_AuctionHouse.PostItem(loc, dur, 1, nil, price)
+            Say("Posting...", "wait")
+        end)
+    end
+end
+
+local function Posted()
+    local p = T.pending
+    if not (p and p.kind == "post") then return end
+    T.pending = nil
+    local s, q = p.step, Q()
+    s.qty = s.qty - p.n
+    if q.resell[s.id] then q.resell[s.id] = math.max(0, q.resell[s.id] - p.n); if q.resell[s.id] == 0 then q.resell[s.id] = nil end end
+    if s.qty <= 0 then Remove(s) end   -- otherwise the next check drops it when none are left in the bags
+    Note(string.format("posted %d x %s at %s.", p.n, Name(s.id), Money(p.price)))
+    PrepareSoon(0.8)
+end
+
+---------------------------------------------------------------------------
+-- Own auctions: cancelling undercut ones
+---------------------------------------------------------------------------
+-- active own auctions: { { auctionID, id, qty, unit } }
+local function OwnAuctions()
+    local out, AH = {}, C_AuctionHouse
+    if not (AH and AH.GetNumOwnedAuctions) then return out end
+    local active = Enum and Enum.AuctionStatus and Enum.AuctionStatus.Active or 0
+    for i = 1, (AH.GetNumOwnedAuctions() or 0) do
+        local a = AH.GetOwnedAuctionInfo(i)
+        if a and a.auctionID and (a.status == nil or a.status == active) and a.itemKey then
+            table.insert(out, { a.auctionID, a.itemKey.itemID, a.quantity or 1, a.buyoutAmount })
+        end
+    end
+    return out
+end
+
+local function PrepareCancel(s)
+    local target
+    for _, a in ipairs(OwnAuctions()) do
+        if (s.auction and a[1] == s.auction) or (not s.auction and a[2] == s.id) then target = a; break end
+    end
+    if not target then return Drop(s, "no active auction of yours to cancel (sold or expired?)") end
+    Ready(string.format("CANCEL your %d x %s at %s\n%s\nThe deposit is lost; the item comes back by mail.", target[3], Name(s.id),
+        Money(target[4]), s.why or ""), function()
+        T.pending = { kind = "cancel", step = s, auction = target[1], qty = target[3] }
+        ArmTimeout(T.pending)
+        C_AuctionHouse.CancelAuction(target[1])
+        Say("Cancelling...", "wait")
+    end)
+end
+
+local function Cancelled(auctionID)
+    local p = T.pending
+    if not (p and p.kind == "cancel" and p.auction == auctionID) then return end
+    T.pending = nil
+    local s = p.step
+    s.qty = (s.qty or 1) - 1
+    if s.auction or s.qty <= 0 then Remove(s) end
+    if s.repost ~= false then
+        table.insert(Q().steps, { a = "post", id = s.id, qty = p.qty, price = s.price, floor = s.floor, src = "undercut", mail = true,
+            why = "repost after cancel" })
+    end
+    Note("cancelled " .. Name(s.id) .. ".")
+    PrepareSoon(0.8)
+end
+
+-- search every item of an active own auction; add a cancel step where someone else is cheaper
+function ns.CheckUndercuts()
+    if not ns.ahOpen then return print("CraftAdvisor: open the auction house first") end
+    if T.phase == "job" or ns.live.busy or ns.marketBusy then return print("CraftAdvisor: wait until the current check / scan is done") end
+    local AH = C_AuctionHouse
+    S.cur = nil
+    Say("Reading your auctions...", "job")
+    pcall(AH.QueryOwnedAuctions, {})
+    C_Timer.After(2, function()
+        local own, items = OwnAuctions(), {}
+        local byItem = {}
+        for _, a in ipairs(own) do
+            if not byItem[a[2]] then byItem[a[2]] = {}; table.insert(items, a[2]) end
+            table.insert(byItem[a[2]], a)
+        end
+        if #items == 0 then Note("no active auctions of yours."); T.phase = "idle"; return Prepare() end
+        local steps, added, i = Q().steps, 0, 0
+        for j = #steps, 1, -1 do if steps[j].src == "undercut" and steps[j].a == "cancel" then table.remove(steps, j) end end
+        local function nextItem()
+            i = i + 1
+            local id = items[i]
+            if not id or not ns.ahOpen then
+                T.phase = "idle"
+                Note(string.format("undercut check: %d auction(s) to cancel and repost.", added))
+                return Prepare()
+            end
+            Say(string.format("Checking your auctions %d/%d: %s", i, #items, Name(id)), "job")
+            Search(id, function(res)
+                local low = res and res.rows[1] and res.rows[1][1]
+                if low then
+                    for _, a in ipairs(byItem[id]) do
+                        local unit = a[4]
+                        -- worth a cancel only when clearly undercut and the auction is worth more than a little
+                        if unit and low < unit * 0.97 and unit * a[3] >= 10000 and low - 1 >= Floor(id) then
+                            table.insert(steps, { a = "cancel", id = id, auction = a[1], qty = 1, price = unit, src = "undercut",
+                                why = string.format("undercut: cheapest now %s", Money(low)) })
+                            added = added + 1
+                        end
+                    end
+                end
+                nextItem()
+            end)
+        end
+        nextItem()
+    end)
+end
+
+---------------------------------------------------------------------------
+-- Deals in the last market scan: snipe / disenchant / below vendor price
+---------------------------------------------------------------------------
+local function Ladder(s)
+    local out = {}
+    for p, q in tostring(s or ""):gmatch("(%d+):(%d+)") do table.insert(out, { tonumber(p), tonumber(q) }) end
+    return out
+end
+
+function ns.FindDeals(quiet)
+    local m = CraftAdvisorDB.market
+    local scan = m and m.latest
+    if not (scan and scan.items) then return print("CraftAdvisor: no market scan yet - press Scan market at the AH first") end
+    local st = Settings()
+    local minProfit, vendorMin = tonumber(st.minProfit) or 5000, tonumber(st.vendorMinProfit) or 200
+    local snipePct, maxUnit = (tonumber(st.snipePct) or 70) / 100, tonumber(st.maxBuyUnit) or 0
+    local canDE = CanDisenchant()
+    local deals = {}
+    for id, it in pairs(scan.items) do
+        local name, _, quality, _, _, _, _, _, _, _, sellPrice, classID = GetItemInfo(id)
+        if name then
+            local value = ns.ValueOf(id)
+            local de = canDE and (classID == 2 or classID == 4) and quality and quality >= 2 and quality <= 4 and Tsm("Destroy", id)
+            -- profit per unit of each use at price p (nil = not a deal for that use)
+            local uses = {
+                vendor = sellPrice and sellPrice > 0 and function(p) return sellPrice - p end,
+                de = de and function(p) return de * (1 - AH_CUT) - p end,
+                snipe = value and function(p) return p <= value * snipePct and value * (1 - AH_CUT) - p end,
+            }
+            -- each use on its own: every cheap tier that pays for that use, then the best use that clears its threshold
+            local best
+            for use, f in pairs(uses) do
+                if f then
+                    local a = { use = use, qty = 0, profit = 0, max = 0 }
+                    for _, t in ipairs(Ladder(it.ladder)) do
+                        local p, qty = t[1], t[2]
+                        if maxUnit > 0 and p > maxUnit then break end
+                        local pu = f(p)
+                        if not pu or pu <= 0 then break end   -- tiers are cheapest first: the rest pay even less
+                        a.qty, a.profit, a.max = a.qty + qty, a.profit + pu * qty, p
+                    end
+                    if a.qty > 0 and a.profit >= (use == "vendor" and vendorMin or minProfit) and (not best or a.profit > best.profit) then best = a end
+                end
+            end
+            if best then
+                local use = best.use
+                local why = use == "vendor" and ("merchant pays " .. Money(sellPrice))
+                    or use == "de" and ("disenchants to about " .. Money(de))
+                    or ("market " .. Money(value))
+                table.insert(deals, { a = "buy", id = id, qty = best.qty, max = best.max, src = use, use = use == "snipe" and "resell" or use,
+                    value = value, profit = best.profit, why = why .. ", profit about " .. Money(best.profit) })
+            end
+        end
+    end
+    table.sort(deals, function(x, y) return x.profit > y.profit end)
+    local steps = Q().steps
+    for j = #steps, 1, -1 do
+        local s = steps[j]
+        if s.a == "buy" and (s.src == "snipe" or s.src == "de" or s.src == "vendor") and j > 1 then table.remove(steps, j) end
+    end
+    local limit = tonumber(st.maxDeals) or 30
+    for i = 1, math.min(limit, #deals) do table.insert(steps, deals[i]) end
+    if not quiet or #deals > 0 then
+        Note(string.format("deals in the scan of %s: %d found, %d queued%s.", ns.AgoText(scan.time), #deals, math.min(limit, #deals),
+            canDE and "" or " (no Disenchant on this character: disenchant deals off)"))
+    end
+    if T.phase == "idle" then Prepare() end
+end
+
+-- items bought to resell, plus enchanting mats in the bags: one post step each
+function ns.QueueResell()
+    local q, have, added = Q(), {}, 0
+    for _, s in ipairs(q.steps) do if s.a == "post" then have[s.id] = true end end
+    local want = {}
+    for id, n in pairs(q.resell) do if n > 0 then want[id] = true end end
+    for bag = 0, (NUM_BAG_SLOTS or 4) do
+        for slot = 1, (GetNumSlots(bag) or 0) do
+            local id = ns.ItemIDFromLink(GetSlotLink(bag, slot))
+            if id and ENCHANT_MATS[id] then want[id] = true end
+        end
+    end
+    for id in pairs(want) do
+        local n = BagCount(id)
+        if n > 0 and not have[id] then
+            table.insert(q.steps, { a = "post", id = id, qty = n, price = ns.ValueOf(id), src = "resell", why = "resell" })
+            added = added + 1
+        end
+    end
+    Note(added .. " item(s) queued to post.")
+    if T.phase == "idle" then Prepare() end
+end
+
+---------------------------------------------------------------------------
+-- The plan Claude wrote (Plan.lua)
+---------------------------------------------------------------------------
+local function ImportPlan()
+    local p = CraftAdvisorPlan
+    if type(p) ~= "table" or type(p.steps) ~= "table" or not p.made then return end
+    local q = Q()
+    if q.planMade == p.made then return end
+    for j = #q.steps, 1, -1 do if q.steps[j].src == "plan" then table.remove(q.steps, j) end end
+    local added, pos = 0, 1
+    for _, st in ipairs(p.steps) do
+        local a, id, qty = st.a, tonumber(st.id), tonumber(st.qty) or 1
+        local ok = id and qty > 0 and ((a == "buy" and tonumber(st.max)) or a == "post" or a == "cancel")
+        if ok then
+            table.insert(q.steps, pos, { a = a, id = id, qty = qty, max = tonumber(st.max), price = tonumber(st.price), floor = tonumber(st.floor),
+                use = st.use or (a == "buy" and "keep" or nil), value = tonumber(st.value), src = "plan", why = st.why })
+            pos, added = pos + 1, added + 1
+        end
+    end
+    q.planMade = p.made
+    print(string.format("|cff33ff99CraftAdvisor|r plan from %s loaded: %d step(s)%s.", date("%d.%m %H:%M", p.made), added,
+        p.note and (" - " .. p.note) or ""))
+end
+
+---------------------------------------------------------------------------
+-- Next / Skip / Clear
+---------------------------------------------------------------------------
+Prepare = function()
+    T.fn = nil
+    if T.phase == "job" then return end
+    local s = Current()
+    if not s then
+        local parked = NumParked()
+        if parked > 0 then return Say(string.format("%d post(s) wait for items in your mailbox. Collect them, come back, press Next.", parked), "idle") end
+        return Say("Queue empty. Find deals, check undercuts, post resale items - or ask Claude for a plan.", "idle")
+    end
+    if not ns.ahOpen then return Say("Open the auction house.", "idle") end
+    if ns.live.busy or ns.marketBusy then return Say("Wait: a scan is running. Press Next when it is done.", "idle") end
+    if s.a == "cancel" then
+        pcall(C_AuctionHouse.QueryOwnedAuctions, {})
+        Say("Reading your auctions...", "search")
+        return C_Timer.After(1.5, function() if Current() == s then PrepareCancel(s) end end)
+    end
+    if s.a == "post" and BagCount(s.id) == 0 then return Drop(s, "not in your bags (bought or cancelled items arrive by mail)") end
+    Say("Checking " .. Name(s.id) .. " on the AH...", "search")
+    Search(s.id, function(res, err)
+        if Current() ~= s then return end
+        if not res then return Say("Search failed (" .. tostring(err) .. "). Next: try again, Skip: drop it.", "idle") end
+        local ok, e = pcall(s.a == "buy" and PrepareBuy or PreparePost, s, res)
+        if not ok then Say("Error: " .. tostring(e), "idle") end
+    end)
+end
+ns.TradePrepare = function() if T.phase ~= "job" then Prepare() end end
+
+-- the ONLY place a protected AH call is made: directly inside the user's click / key press
+function ns.TradeNext()
+    if not ns.ahOpen then return print("CraftAdvisor: open the auction house first") end
+    if (T.phase == "ready" or T.phase == "confirm") and T.fn then
+        local fn = T.fn
+        T.fn = nil
+        local ok, err = pcall(fn)
+        if not ok then T.pending = nil; Say("Error: " .. tostring(err) .. "\nNext: check again.", "idle") end
+    elseif T.phase == "search" or T.phase == "wait" or T.phase == "quote" or T.phase == "job" then
+        print("CraftAdvisor: wait - " .. (T.text or ""):gsub("\n", " "))
+    else
+        Prepare()
+    end
+end
+function CraftAdvisor_TradeNext() ns.TradeNext() end   -- key binding (Bindings.xml)
+BINDING_HEADER_CRAFTADVISOR = "CraftAdvisor"
+BINDING_NAME_CRAFTADVISOR_NEXT = "Trade queue: next action (at the AH)"
+_G["BINDING_NAME_CLICK CraftAdvisorDEButton:LeftButton"] = "Disenchant the next item bought for it"
+
+function ns.TradeSkip()
+    local s = Current()
+    if not s then return end
+    if T.pending and T.pending.kind == "confirmwait" then pcall(C_AuctionHouse.CancelCommoditiesPurchase) end
+    T.pending, S.cur = nil, nil
+    Remove(s)
+    T.phase = "idle"
+    Prepare()
+end
+
+StaticPopupDialogs["CRAFTADVISOR_CLEAR"] = {
+    text = "CraftAdvisor: remove every step from the trade queue?",
+    button1 = YES or "Yes", button2 = NO or "No",
+    OnAccept = function() Q().steps = {}; T.pending, S.cur = nil, nil; T.phase = "idle"; Prepare() end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+}
+function ns.TradeClear() StaticPopup_Show("CRAFTADVISOR_CLEAR") end
+
+---------------------------------------------------------------------------
+-- At a merchant: sell what was bought to vendor (not an AH action; one click sells them all)
+---------------------------------------------------------------------------
+function ns.SellVendorFlips()
+    local q, sold, gold = Q(), 0, 0
+    for bag = 0, (NUM_BAG_SLOTS or 4) do
+        for slot = 1, (GetNumSlots(bag) or 0) do
+            local id = ns.ItemIDFromLink(GetSlotLink(bag, slot))
+            local left = id and q.vendor[id]
+            local n = id and SlotCount(bag, slot) or 0
+            if left and left > 0 and n > 0 and n <= left then   -- never a stack bigger than what was bought for this
+                UseSlot(bag, slot)
+                q.vendor[id] = left - n
+                if q.vendor[id] <= 0 then q.vendor[id] = nil end
+                sold, gold = sold + n, gold + n * VendorSell(id)
+            end
+        end
+    end
+    print(string.format("|cff33ff99CraftAdvisor|r sold %d vendor-flip item(s) for about %s.", sold, Money(gold)))
+end
+local function VendorFlipsInBags()
+    local n = 0
+    for id, left in pairs(Q().vendor) do n = n + math.min(left, BagCount(id)) end
+    return n
+end
+
+---------------------------------------------------------------------------
+-- Disenchanting what was bought for it: a secure button, one cast per click
+---------------------------------------------------------------------------
+local function NextToDisenchant()
+    for id, left in pairs(Q().de) do
+        if left > 0 then
+            local slot = Slots(id)[1]
+            if slot then return id, slot end
+        end
+    end
+end
+
+local deTarget, deBefore
+local function SetupDisenchantButton(parent)
+    local b = CreateFrame("Button", "CraftAdvisorDEButton", parent, "SecureActionButtonTemplate,UIPanelButtonTemplate")
+    b:SetSize(272, 22)
+    b:RegisterForClicks("AnyUp")
+    -- the game's secure button casts Disenchant and then targets the bag slot, and it touches the item ONLY
+    -- while a spell is waiting for an item target (so a failed cast never uses or equips it)
+    b:SetAttribute("type", "spell")
+    b:SetAttribute("spell", DISENCHANT)
+    -- the target is set just before the click (only outside combat: secure attributes are locked in combat)
+    b:SetScript("PreClick", function(self)
+        if InCombatLockdown() then return end
+        local id, slot = NextToDisenchant()
+        deTarget, deBefore = id, id and BagCount(id)
+        self:SetAttribute("target-bag", slot and slot[1] or nil)
+        self:SetAttribute("target-slot", slot and slot[2] or nil)
+    end)
+    return b
+end
+
+---------------------------------------------------------------------------
+-- The panel next to the auction house window
+---------------------------------------------------------------------------
+local panel
+local STEP_LABEL = { buy = "Buy", post = "Post", cancel = "Cancel" }
+
+local function PanelButton(parent, text, w, onClick, tip)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(w, 22)
+    b:SetText(text)
+    b:SetScript("OnClick", onClick)
+    if tip then
+        b:SetScript("OnEnter", function(self) GameTooltip:SetOwner(self, "ANCHOR_TOP"); GameTooltip:AddLine(text); GameTooltip:AddLine(tip, 1, 1, 1, true); GameTooltip:Show() end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    return b
+end
+
+local function CreatePanel()
+    local p = CreateFrame("Frame", "CraftAdvisorTradePanel", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    p:SetSize(300, 470)
+    if p.SetBackdrop then
+        p:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 24, insets = { left = 6, right = 6, top = 6, bottom = 6 } })
+    end
+    p:SetFrameStrata("HIGH")
+    p:SetMovable(true); p:EnableMouse(true); p:RegisterForDrag("LeftButton")
+    p:SetScript("OnDragStart", p.StartMoving); p:SetScript("OnDragStop", p.StopMovingOrSizing)
+
+    local title = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOP", 0, -12)
+    title:SetText("CraftAdvisor Trade")
+    p.gold = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    p.gold:SetPoint("TOPLEFT", 14, -30); p.gold:SetWidth(272); p.gold:SetJustifyH("LEFT")
+
+    p.action = p:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    p.action:SetPoint("TOPLEFT", 14, -62); p.action:SetWidth(272); p.action:SetHeight(64)
+    p.action:SetJustifyH("LEFT"); p.action:SetJustifyV("TOP")
+
+    p.next = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+    p.next:SetSize(200, 36); p.next:SetPoint("TOPLEFT", 14, -130)
+    p.next:SetText("Next"); p.next:SetScript("OnClick", function() ns.TradeNext() end)
+    p.skip = PanelButton(p, "Skip", 66, function() ns.TradeSkip() end, "Drop this step and go to the next one.")
+    p.skip:SetHeight(36); p.skip:SetPoint("LEFT", p.next, "RIGHT", 6, 0)
+
+    p.msg = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    p.msg:SetPoint("TOPLEFT", 14, -172); p.msg:SetWidth(272); p.msg:SetJustifyH("LEFT")
+
+    local deals = PanelButton(p, "Find deals", 133, function() ns.FindDeals() end,
+        "Snipes, disenchant buys and below-vendor items in your last market scan (Scan market first). TSM values when TSM has them.")
+    deals:SetPoint("TOPLEFT", 14, -194)
+    local under = PanelButton(p, "Check undercuts", 133, function() ns.CheckUndercuts() end,
+        "Searches each item you have listed; queues a cancel (and repost) where someone is clearly cheaper.")
+    under:SetPoint("LEFT", deals, "RIGHT", 6, 0)
+    local resell = PanelButton(p, "Post resale items", 133, function() ns.QueueResell() end,
+        "Queues a post for everything you bought to resell, and for enchanting materials in your bags.")
+    resell:SetPoint("TOPLEFT", deals, "BOTTOMLEFT", 0, -4)
+    local clear = PanelButton(p, "Clear queue", 133, function() ns.TradeClear() end, "Removes every step.")
+    clear:SetPoint("LEFT", resell, "RIGHT", 6, 0)
+
+    p.de = SetupDisenchantButton(p)
+    p.de:SetPoint("TOPLEFT", resell, "BOTTOMLEFT", 0, -4)
+
+    local hdr = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hdr:SetPoint("TOPLEFT", 14, -276); hdr:SetText("Queue")
+    p.rows = {}
+    for i = 1, LIST_ROWS do
+        local r = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r:SetPoint("TOPLEFT", 14, -278 - i * 18); r:SetWidth(272); r:SetJustifyH("LEFT"); r:SetWordWrap(false)
+        p.rows[i] = r
+    end
+    p.more = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    p.more:SetPoint("TOPLEFT", 14, -282 - (LIST_ROWS + 1) * 18)
+    return p
+end
+
+local function StepLine(s)
+    local what = s.a == "buy" and string.format("%d x %s  max %s", s.qty, Name(s.id), Money(s.max))
+        or s.a == "post" and string.format("%d x %s%s", s.qty, Name(s.id), s.price and ("  ~" .. Money(s.price)) or "")
+        or Name(s.id)
+    return string.format("|cffffd100%s|r [%s] %s%s", STEP_LABEL[s.a] or s.a, s.src or "?", what, Parked(s) and " |cffaaaaaa(in mail)|r" or "")
+end
+
+function ns.TradeRefresh()
+    if not (panel and panel:IsShown()) then return end
+    local inc, out = ns.GoldToday()
+    panel.gold:SetText(string.format("Gold %s   budget left %s\nToday: +%s / -%s  (net %s%s)", Money(GetMoney()), Money(BudgetLeft()),
+        Money(inc), Money(out), inc - out < 0 and "-" or "", Money(math.abs(inc - out))))
+    local s = Current()
+    panel.action:SetText((s and s.why and T.phase ~= "job") and (T.text .. "\n|cffaaaaaa" .. s.why .. "|r") or T.text)
+    local can = (T.phase == "ready" or T.phase == "confirm") and T.fn ~= nil
+    panel.next:SetText(T.phase == "confirm" and "Confirm" or can and "Next: do it" or "Next")
+    panel.msg:SetText(T.msg or "")
+    local steps = Q().steps
+    for i = 1, LIST_ROWS do panel.rows[i]:SetText(steps[i] and StepLine(steps[i]) or "") end
+    panel.more:SetText(#steps > LIST_ROWS and string.format("... and %d more", #steps - LIST_ROWS) or "")
+    if not InCombatLockdown() then
+        local id = NextToDisenchant()
+        if id and CanDisenchant() then panel.de:SetText("Disenchant " .. Name(id)); panel.de:Show() else panel.de:Hide() end
+    end
+end
+
+local merchantBtn
+local function ShowMerchantButton()
+    if not MerchantFrame then return end
+    if not merchantBtn then
+        merchantBtn = PanelButton(MerchantFrame, "Sell vendor flips", 150, function() ns.SellVendorFlips(); merchantBtn:Hide() end,
+            "Sells the items CraftAdvisor bought on the AH because a merchant pays more for them.")
+        merchantBtn:SetPoint("TOPRIGHT", MerchantFrame, "BOTTOMRIGHT", 0, -2)
+    end
+    if VendorFlipsInBags() > 0 then merchantBtn:Show() else merchantBtn:Hide() end
+end
+
+---------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------
+ns.On("PLAYER_LOGIN", function() pcall(ImportPlan) end)
+ns.On("AUCTION_HOUSE_SHOW", function()
+    if not panel then panel = CreatePanel() end
+    panel:ClearAllPoints()
+    if AuctionHouseFrame then panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, 0) else panel:SetPoint("RIGHT", -40, 0) end
+    local st = Settings()
+    ns.spent = 0
+    ns.budget = (tonumber(st.budget) or 0) > 0 and tonumber(st.budget) or math.floor(GetMoney() * (tonumber(st.budgetPct) or 25) / 100)
+    T.msg = ""
+    panel:Show()
+    T.phase = "idle"
+    C_Timer.After(0.5, Prepare)
+end)
+ns.On("AUCTION_HOUSE_CLOSED", function()
+    if panel then panel:Hide() end
+    T.pending, T.fn, S.cur = nil, nil, nil
+    T.phase = "idle"
+end)
+for _, e in ipairs({ "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_ADDED" }) do
+    ns.On(e, function(_, arg1) if S.cur then pcall(OnSearchResults, true, arg1) end end)
+end
+for _, e in ipairs({ "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED" }) do
+    ns.On(e, function(_, arg1) if S.cur then pcall(OnSearchResults, false, arg1) end end)
+end
+ns.On("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", function() S.backoff = GetTime() + 10 end)
+ns.On("COMMODITY_PRICE_UPDATED", function(_, unit, total) pcall(OnQuote, unit, total) end)
+ns.On("COMMODITY_PRICE_UNAVAILABLE", function()
+    if T.pending and (T.pending.kind == "quote" or T.pending.kind == "confirmwait") then T.pending = nil; Note("the AH could not quote a price - checking again"); PrepareSoon(1) end
+end)
+ns.On("COMMODITY_PURCHASE_SUCCEEDED", function()
+    local p = T.pending
+    if p and p.kind == "confirm" then T.pending = nil; Bought(p.step, p.n, p.total or 0); PrepareSoon(0.8) end
+end)
+ns.On("COMMODITY_PURCHASE_FAILED", function()
+    local p = T.pending
+    if p and (p.kind == "confirm" or p.kind == "quote") then T.pending = nil; Note("purchase failed (someone was faster?) - checking again"); PrepareSoon(1) end
+end)
+-- gear buyouts: the money leaving is the confirmation (Ledger.lua calls this for every money change)
+function ns.OnMoneyRecorded(e)
+    local p = T.pending
+    if p and p.kind == "itembuy" and e.d < 0 and -e.d >= p.price * 0.99 then
+        T.pending = nil
+        Bought(p.step, 1, -e.d)
+        PrepareSoon(0.8)
+    end
+    Refresh()
+end
+ns.On("AUCTION_HOUSE_AUCTION_CREATED", function() pcall(Posted) end)
+ns.On("AUCTION_CANCELED", function(_, auctionID) pcall(Cancelled, auctionID) end)
+ns.On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _)
+    -- arg2 is the cast GUID; the spell ID is the 3rd argument, which the dispatcher doesn't pass: check the target instead
+    -- (bought items may still be in the mailbox, so count down by what left the bags, never set it to the bag count)
+    if unit == "player" and deTarget then
+        local id, before = deTarget, deBefore
+        C_Timer.After(0.5, function()
+            local q = Q()
+            if q.de[id] and before and BagCount(id) < before then
+                q.de[id] = q.de[id] - (before - BagCount(id))
+                if q.de[id] <= 0 then q.de[id] = nil end
+                deTarget, deBefore = nil, nil
+            end
+            Refresh()
+        end)
+    end
+end)
+ns.On("MERCHANT_SHOW", function() pcall(ShowMerchantButton) end)
+ns.On("MERCHANT_CLOSED", function() if merchantBtn then merchantBtn:Hide() end end)
+ns.On("BAG_UPDATE_DELAYED", Refresh)

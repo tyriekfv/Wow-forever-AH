@@ -10,6 +10,9 @@
 --   MarketScan.lua   full AH scan (replicate)
 --   LiveScan.lua     "Refresh my items" (live per-item searches)
 --   AhLog.lua        log of the user's own AH / mailbox actions
+--   Ledger.lua       gold ledger: every money change with where / what for
+--   Plan.lua         the trade plan Claude wrote (overwritten by plan.ps1)
+--   Trade.lua        trade queue at the AH: Next = one action (buy / post / cancel), deals, undercuts
 --   UI.lua           CraftAdvisor window, minimap icon
 --   Commands.lua     /ca slash commands
 
@@ -93,7 +96,19 @@ StaticPopupDialogs["CRAFTADVISOR_SAVE"] = {
 -- Settings: changed in the CraftAdvisor window, stored in CraftAdvisorDB.settings
 ---------------------------------------------------------------------------
 ns.MAX_SCANS = 3              -- upper limit of the scansToKeep setting
-local DEFAULTS = { trackSellers = false, scansToKeep = 3 }
+local DEFAULTS = {
+    trackSellers = false, scansToKeep = 3,
+    -- trade queue (Trade.lua); money in copper
+    minProfit = 5000,        -- a snipe / disenchant deal must make at least this much (50s)
+    vendorMinProfit = 200,   -- a below-vendor deal must make at least this much (2s)
+    snipePct = 70,           -- snipe: buy at or below this % of the market value
+    maxBuyUnit = 0,          -- never buy a unit above this price (0 = no limit)
+    maxDeals = 30,           -- deals queued from one scan
+    budgetPct = 25,          -- spend at most this % of your gold per AH visit ...
+    budget = 0,              -- ... or this fixed amount when above 0
+    postDuration = 2,        -- 1 = 12 h, 2 = 24 h, 3 = 48 h
+    minPostPct = 60,         -- never post below this % of the market value
+}
 
 function ns.Settings()
     local s = CraftAdvisorDB.settings

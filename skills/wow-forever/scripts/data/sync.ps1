@@ -16,6 +16,7 @@ Add-Type -AssemblyName System.Net.Http
 
 . (Join-Path $PSScriptRoot '..\lib\common.ps1')
 $cfg = Get-WfSettings $Settings
+if (-not $cfg.cloud.repo) { Write-Output 'sync: cloud AH data is off (settings cloud.repo is empty) - prices come from TSM and the in-game scans'; exit 0 }
 $dataDir = $cfg.dataDir
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 function Write-Log($msg) {

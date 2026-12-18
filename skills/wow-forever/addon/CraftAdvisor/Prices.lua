@@ -19,6 +19,8 @@ local function TsmPrice(source, id)
     if ok and type(v) == "number" and v > 0 then return v end
 end
 
+ns.TsmPrice = TsmPrice   -- also used by Trade.lua (market, historical, disenchant values)
+
 -- the price name the price source reports in the status line
 function ns.PriceSourceName()
     if ns.HasTSM() then return "TSM" elseif ns.HasAuctionator() then return "Auctionator" end
@@ -36,6 +38,12 @@ local function CollectItemIDs()
             end
         end
     end
+    -- items the trade queue holds or will act on
+    local q = CraftAdvisorDB.queue
+    if type(q) == "table" then
+        for _, s in ipairs(q.steps or {}) do if s.id then ids[s.id] = true end end
+        for _, k in ipairs({ "resell", "vendor", "de" }) do for id in pairs(q[k] or {}) do ids[id] = true end end
+    end
     return ids
 end
 
@@ -50,6 +58,10 @@ function ns.RefreshPrices()
             -- lowest current buyout, else the recent / market value from TSM's AuctionDB
             e.ah = TsmPrice("DBMinBuyout", id) or TsmPrice("DBRecent", id) or TsmPrice("DBMarket", id)
             e.vendorBuy = TsmPrice("VendorBuy", id)
+            -- for Claude's trade plans: market value, historical value, disenchant value
+            e.market = TsmPrice("DBMarket", id)
+            e.hist = TsmPrice("DBHistorical", id)
+            e.de = TsmPrice("Destroy", id)
         elseif api then
             e.ah = api.GetAuctionPriceByItemID(ADDON, id)
             e.ageDays = api.GetAuctionAgeByItemID(ADDON, id)

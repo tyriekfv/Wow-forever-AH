@@ -1,6 +1,6 @@
 # WoW Forever: changing the tools (sub-skill of wow-forever)
 
-Read this only when you edit the CraftAdvisor addon or the scripts in this skill. The file map is below; launchers `setup.cmd`, `craft.cmd` (opens Claude Code on Sonnet with "what to craft now?"; setup copies it to `%USERPROFILE%\wow-forever-ah\`). The AH collector is not here: it is the separate repo `github.com/Yborshik/wow-forever-data` (`collector\`, its own tests and README); this skill only reads what it publishes (reference.md "AH data").
+Read this only when you edit the CraftAdvisor addon or the scripts in this skill. The file map is below; launchers `setup.cmd`, `craft.cmd` (opens Claude Code on Sonnet with "what to craft now?"; setup copies it to `%USERPROFILE%\wow-forever-ah\`). There is no AH collector: the cloud feed is off (reference.md "AH data"); prices come from TSM in game.
 
 ## Files
 
@@ -17,6 +17,8 @@ Read this only when you edit the CraftAdvisor addon or the scripts in this skill
 | `data\trainer-overrides.json` | user-checked recipe facts (learn skill, trainer fee, trainer, kind) that win over every catalog source; applied by `Read-Catalog` on every load (no rebuild). Add an entry when the game contradicts the catalog |
 | `scripts\query\ah.ps1` | compact AH queries (see `docs\trade.md`); only params + dispatch, the code is in `query\ah\` (see "Editing the scripts") |
 | `scripts\query\analyze.ps1` | craft-profit report (see `docs\trade.md`; data formats in `docs\reference.md`); only params + dispatch, the code is in `query\analyze\` |
+| `scripts\query\plan.ps1` | writes Claude's plan (JSON steps) into the installed addon's `Plan.lua`; validates it; `-Clear` |
+| `scripts\query\gold.ps1` | gold report from the ledger: by day, by kind, what the queue bought and hasn't sold |
 | `scripts\query\status.ps1` | health check: one `OK` / `ACTION:` line per part; no network and no writes, except that it builds the recipe catalog when the game build has none (`catalog.ps1`). A new requirement or data file gets a line here |
 | `scripts\lib\lua.ps1` | compiled C# (one `Add-Type`), dot-sourced by `common.ps1`: `Read-LuaSavedVar` (SavedVariables parser), `[WfLua]::ParseLines(path, wanted)` (one-entry-per-line Lua data such as QuestieDB: `[id] = {...},`, only the wanted ids), `[WfCsv]::Rows(path, ids, from, to, times)`, the reader for the `time,item,...` history CSVs, and `[WfCsv]::Table(path, columns)`, a real CSV reader (quoted commas, quotes, line breaks) for the wago.tools DB2 exports that names a missing column. Read those files with them, never with a PowerShell line loop or by splitting on commas |
 | `README.md` | human-readable guide (Ukrainian), for sharing |
@@ -37,6 +39,10 @@ The addon is split into modules: open only the one you change. Load order = `.to
 | `LiveScan.lua` | "Refresh my items" (`ns.RefreshMyItems`, state in `ns.live`) |
 | `AhLog.lua` | log of the user's own AH / mailbox actions (`ahLog`), own auctions (`ns.owned`) |
 | `UI.lua` | the CraftAdvisor window, tooltips, minimap icon |
+| `Ledger.lua` | gold ledger (`gold`): every money change with where (`ctx`) and, for trade-queue actions, what for (`tag`, set by `ns.LedgerTag` just before the action) |
+| `Plan.lua` | `CraftAdvisorPlan`, the plan Claude wrote; overwritten by `plan.ps1`, imported once per `made` by Trade.lua |
+| `Trade.lua` | trade queue and the panel next to the AH window: live search per step, Next = ONE protected AH call (buy / post / cancel) made directly in the click; deals from the last market scan, undercut check, resale posts, merchant "Sell vendor flips", secure Disenchant button. **Never call a protected AH function from a timer, an event or a loop** |
+| `Bindings.xml` | key bindings: trade queue Next, Disenchant button |
 | `Commands.lua` | `/ca` slash commands |
 
 Module rules:
@@ -94,5 +100,6 @@ No script reads another addon's files (Mastercraft was dropped in 2.1.0 after it
 - Read settings with `Get-WfSettings` (default `%USERPROFILE%\wow-forever-ah\settings.json`); never hard-code user paths, because the skill is shared. A new setting goes into `settings.template.json` with its default, and existing users get it automatically.
 - Don't copy helpers between scripts: put them in `scripts\lib\common.ps1`. Use `$AhKeep` instead of a literal `0.95`.
 - Use the `Out-Rows` helper instead of `Format-Table`, which silently drops columns in narrow hosts.
-- **After changing any script, run the tests:** `powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\tests\run-tests.ps1"` (about 30 s; temp fixtures only, no network, no real data). They cover the craft pricing, expected price, WORTH LEARNING, `-Plan`, `-Learn` and `-Inventory` in `analyze.ps1`, the recipe catalog (`catalog.ps1` built offline from fixture tables, overrides, `RecipeAcq`, the rebuild on a new game build), `status.ps1`, `ah.ps1 lots`, `common.ps1` (incl. the Lua, CSV and DB2 table readers), the structure rule of `query\analyze` and single pricing functions. Add a case when you change those rules. The sales estimate and the rest of the collector have their own tests in the data repo.
+- **After changing any script, run the tests:** `powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\tests\run-tests.ps1"` (about 30 s; temp fixtures only, no network, no real data). They cover the craft pricing, expected price, WORTH LEARNING, `-Plan`, `-Learn` and `-Inventory` in `analyze.ps1`, the recipe catalog (`catalog.ps1` built offline from fixture tables, overrides, `RecipeAcq`, the rebuild on a new game build), `status.ps1`, `ah.ps1 lots`, `common.ps1` (incl. the Lua, CSV and DB2 table readers), the structure rule of `query\analyze` and single pricing functions. Add a case when you change those rules. `plan.ps1` and `gold.ps1` are covered there too.
+- **Addon tests (Lua):** `lua5.1 tests/lua/test-trade.lua` from the repo root runs the trade queue and the gold ledger against a fake client (`tests/lua/mockwow.lua`: scripted AH answers, bags, money). It checks that no protected call happens outside a press. Run it after changing Trade.lua, Ledger.lua or Prices.lua.
 - Scripts that agents run must never prompt (see `setup.ps1` for the `-NonInteractive` pattern).

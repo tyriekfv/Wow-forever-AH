@@ -1,0 +1,7 @@
+<Bindings>
+    <Binding name="CRAFTADVISOR_NEXT" header="CRAFTADVISOR">
+        CraftAdvisor_TradeNext()
+    </Binding>
+    <Binding name="CLICK CraftAdvisorDEButton:LeftButton">
+    </Binding>
+</Bindings>

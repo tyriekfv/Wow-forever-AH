@@ -25,4 +25,4 @@ Shareable skill: no personal data here. Reply in the user's language.
 
 Always:
 - The game is newer than your training data: check game facts on the web (see `docs\game.md`), never from memory.
-- Never suggest or build memory reading, code injection or any gameplay/AH automation (ban risk).
+- Never suggest or build memory reading, code injection or any gameplay/AH automation (ban risk). The trade queue is allowed because every AH action needs its own press by the user.

@@ -6,8 +6,8 @@
   "_faction": "H or A (optional): analyze -Learn then skips recipe vendors of the other faction.",
   "faction": "",
 
-  "_cloud": "AH data (latest.json, history, items.json) is collected every hour for EU auction house 113 by github.com/<repo> and published in its release <tag>; scripts\\data\\sync.ps1 downloads it (analyze -Refresh runs it).",
-  "cloud": { "repo": "Yborshik/wow-forever-data", "tag": "ah-latest", "house": 113, "region": "eu" },
+  "_cloud": "Optional hourly AH data published by a collector repo (github.com/<repo>, release <tag>); scripts\\data\\sync.ps1 downloads it. Empty repo = off: prices come from TSM and the in-game scans.",
+  "cloud": { "repo": "", "tag": "ah-latest", "house": 113, "region": "eu" },
 
   "dataDir": "%USERPROFILE%\\wow-forever-ah\\data",
 

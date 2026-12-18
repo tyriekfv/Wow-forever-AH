@@ -28,7 +28,7 @@ CraftAdvisorDB = {
           recipes = { { name, difficulty ("optimal"/"medium"/"easy"/"trivial"),
                         output = itemID|nil, minMade, maxMade, cooldown?,
                         reagents = { { id, qty } } } } } } } },
-  items = { [itemID] = { name, quality, stack, vendorSell, ah, ageDays, vendorBuy } },
+  items = { [itemID] = { name, quality, stack, vendorSell, ah, ageDays, vendorBuy, market?, hist?, de? } },   -- market / hist / de: TSM DBMarket / DBHistorical / Destroy
   settings = { trackSellers (false), scansToKeep (1-3, default 3), minimap = { hide?, minimapPos? } },  -- set in the in-game window
   market = {                                   -- our own full AH scans: the newest + a small buffer
     older? = { <scan>, ... },                  -- previous scans, oldest first (scansToKeep - 1 at most)
@@ -43,6 +43,17 @@ CraftAdvisorDB = {
   },
   mySales = { { kind, item, qty, price, net, cut, id?, t, exp, char } },   -- own AH mails, see "Own AH results"
   ahLog = { { t, char, kind, id?, item?, qty?, unit?, price?, bid?, deposit?, duration?, auction?, ok?, bidOnly?, from?, subject? } },  -- live actions
+  gold = {   -- Ledger.lua (1.6.0): every money change
+    log = { { t, char, d (+ earned / - spent), bal, ctx = ah|vendor|mail|trade|taxi|other|offline, tag? = snipe|de|vendor|plan|deposit, id? } },  -- last 20000
+    days = { ["<char>|YYYY-MM-DD"] = { inc, out } },   -- kept forever
+    last = { [char] = money at logout },
+  },
+  queue = {  -- Trade.lua (1.6.0): the trade queue
+    steps = { { a = buy|post|cancel, id, qty, max?, price?, floor?, use? = resell|vendor|de|keep, value?, src = plan|snipe|de|vendor|undercut|resell, why?, auction?, mail? } },
+    resell = { [id] = qty }, vendor = { [id] = qty }, de = { [id] = qty },   -- bought through the queue, not sold / used yet
+    cost = { [id] = { qty, paid } },   -- cost basis of everything bought through the queue
+    planMade = <made of the last imported Plan.lua>,
+  },
   addonVersion = "1.2.0", addonLoaded = <unix>,   -- build the game loaded (check-addon.ps1)
 }
 ```
@@ -72,9 +83,11 @@ All money values are in copper (1g = 10000c). `ah` is the TSM/Auctionator price 
 - `items-<yyyy-MM>.csv`: `time,item,min,p25,med,qty,listings,sellers`, one line per item per scan (~300 KB per scan); `sellers-<yyyy-MM>.csv`: `time,seller,listings,qty,value,items`. Kept `historyDailyDays`. `analyze.ps1 -Market` / `-Seller` print this history.
 - A scan that drops out of the addon's buffer before any script ran (more scans than `scansToKeep` between two runs with the game file saved) is lost; that is rare.
 
-## AH data (cloud collector; local collection removed in 2.0.0)
+## AH data (cloud collector; OFF by default since 2.4.0)
 
-The skill does not call the Battle.net API. A separate public repo, **`github.com/Yborshik/wow-forever-data`**, collects EU auction house 113 every hour and publishes the result; this skill only downloads it. Settings, profile and data are in `%USERPROFILE%\wow-forever-ah\` (created by `setup.cmd` from `settings.template.json`).
+**Off:** `settings.json` `cloud.repo` is empty, `sync.ps1` exits at once, and prices come from TSM and the in-game scans. The rest of this section describes the optional cloud format, used only if a collector repo is set in `cloud.repo`.
+
+The skill does not call the Battle.net API. A collector repo (`cloud.repo`) would collect one auction house every hour and publish the result; this skill only downloads it. Settings, profile and data are in `%USERPROFILE%\wow-forever-ah\` (created by `setup.cmd` from `settings.template.json`).
 - **`settings.json`** (user-editable): `wowPath` (the `_forever_` folder), `faction`, `cloud` (`repo`, `tag`, `house`, `region`), `dataDir`, `historyHourlyDays` (7: how long the cloud keeps hourly rows before compacting them to daily; readers use it to pick hourly or daily files), `historyDailyDays` (365, game-scan history), `gameScanDays` (30, full in-game scan files). Change values here; never hard-code them in scripts. Keys of older versions (`dataSource`, `apiConfig`, `endpoints`, `rawRetentionDays`, `fetchMinute`, ...) are ignored; addon settings live in the game (`CraftAdvisorDB.settings`).
 - **Collector** (in the data repo, not here): the workflow `collect.yml` (Windows runner, `workflow_dispatch` only) runs `collector\run.ps1`: restore the last published state from the release → `fetch.ps1` (API snapshot of commodities + items, `latest.json`, hourly → daily history, `diff.ps1` sales estimate, `index.ps1` item names) → `publish.ps1`. Settings in its `collector\config.json`; API credentials = repo secret `BNET_API`. It is triggered by an external cron (a cron-job.org job POSTs `/actions/workflows/collect.yml/dispatches` at :27 and :52 UTC with a fine-grained PAT that has Actions read/write on the data repo only); GitHub's own `schedule` trigger fired about 1 of 17 slots, so it is not used. Manual "Run workflow" works too. A change of the collector is a change in that repo, not in this skill.
 - **Release `ah-latest`:** `manifest.json` (`{v, house, region, snapshotUnix, snapshotUtc, published, files: [{p, a, h, n, c}]}`: path, asset name, sha256 of the file as stored, size, `c=1` = collector-only state, skipped by clients) + one gzipped asset per file (`history.hourly.2026-11-29.csv.gz`, ...). The format is the contract between the two repos: `sync.ps1` refuses a manifest `v` other than 1. Download URL: `https://github.com/<repo>/releases/download/<tag>/<asset>`. GitHub answers 404 when the request has no `Accept` header.

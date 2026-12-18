@@ -5,17 +5,19 @@ Schema, the cloud AH data, sellers, the item index and the recipe catalog are in
 
 Scripts: `$q = "<skill>\scripts\query"`; `$d = "<skill>\scripts\data"`.
 
-## Which source for what (decided with the user 2026-11-28)
+## Which source for what (decided with the user 2026-12-18)
 
 | Need | Source |
 |---|---|
-| Prices, depth, history, sales estimate | **Battle.net API snapshots from the cloud** (EU house 113, `sync.ps1`): the primary source, hourly; Blizzard publishes at about :22 UTC and the cloud copy is ready a few minutes later |
+| Prices (market, historical, min buyout, disenchant value) | **TSM** in game, saved by CraftAdvisor on every Save + Reload: `items[id].market / hist / ah / de / vendorBuy` (reference.md) |
+| Depth, every listing's price tier, sellers | in-game **"Scan market"** (CraftAdvisor window or the trade panel at the AH) |
+| Cloud AH data (`sync.ps1`) | **off** (settings `cloud.repo` is empty). Don't run or suggest sync; history only builds up from the user's own scans |
 | Recipes, skill, bags, bank, gold | **CraftAdvisor "Scan professions"** (only in game) |
 | Seller names | in-game **"Scan market"** with "Save seller names" ticked in the CraftAdvisor window (see reference.md) |
 | A price "right now" | in-game "Scan market" (optional) |
 | Live prices of the user's own crafts/reagents right before crafting or posting | in-game **"Refresh my items"** + Reload (optional; `src=live` in analyze, see reference.md) |
 
-- **Don't ask the user to scan the AH in game before an analysis.** Run `& "$d\sync.ps1"` first (or `analyze -Refresh`). It is instant and offline while the snapshot is < 1 h old, so running it before every analysis is fine. It writes files, so in plan mode skip it and say how old the snapshot is.
+- **Fresh prices need the user in game:** a TSM scan and CraftAdvisor "Scan market" at the AH, then Save + Reload. Say how old `pricesUpdated` and the last market scan are before trusting them.
 - Do ask for "Scan professions" (CraftAdvisor window: minimap icon or `/ca`; or `/ca update`) when recipes or inventory are stale, or a character was never scanned. Open the bank first if it changed.
 
 ## "Що крафтити": one command
@@ -75,7 +77,24 @@ This is normally enough. Use `ah.ps1` only for follow-ups.
 Other `analyze.ps1` modes: `-Market <ids>` (ladder, in-game sellers, API history), `-Sellers`, `-Seller <Name>`, **`-MySales [-Days 30]`** (the user's own AH activity per item: posted, sold with avg price, net, expired, cancelled, bought, spent, deposits: real sale prices and how often their lots expire), **`-Journal`** (the same events one by one, plus gold/items taken from mail). Sold/expired come from auction mails (seen when the user opens a mailbox); posted/cancelled/bought are logged live.
 Errors print one `ERROR:` line. An unresolved name is listed under "not resolved" with candidates; retry with the id. Write an ad-hoc script only when these can't answer, and consider adding a command instead.
 
+## Trading at the AH: the trade queue (buy, sell, snipe, disenchant, below-vendor)
+
+The user trades with the **CraftAdvisor Trade panel** next to the AH window. Every press of **Next** (or its key binding) does **one** AH action (buy, post or cancel) after a live check of the listing. The game allows nothing else: never promise "one click does everything".
+
+What fills the queue:
+- **in game, without Claude:** "Find deals" (runs by itself after every Scan market): snipes (at or below `snipePct`% of the TSM market value, resold afterwards), disenchant buys (gear below its TSM disenchant value; only if the character knows Disenchant), below-vendor buys. "Check undercuts" queues cancel + repost of own undercut auctions. "Post resale items" queues what was bought to resell, plus enchanting mats.
+- **from Claude: a plan.** Write the steps as JSON and run `& "$q\plan.ps1" -Steps <file.json> -Note "<one line>"`; the user does `/reload` and presses Next. Step format and fields are at the top of `plan.ps1`. Rules for plans:
+  - every `buy` has a `max` unit price you would still be happy with; `use` = `resell` (needs `value` = price to post at), `vendor`, `de` or `keep`;
+  - every `post` has a `floor` (lowest acceptable unit price; the addon also never posts below cost + AH cut, the vendor price, or `minPostPct`% of market). `price` is used only when nobody else lists it; otherwise it undercuts the cheapest other listing by 1c;
+  - keep total buys within what the user can spare (`gold.ps1` shows gold; the panel also stops at the per-visit budget, `budgetPct` / `budget` settings);
+  - crafting is on hold until the user has gold for it: plans are buy / sell / snipe / disenchant / vendor only.
+- Bought items arrive **by mail**; their post steps wait "(in mail)" until the user takes them.
+
+**Gold:** `& "$q\gold.ps1" [-Days 7]` shows gold now, earned / spent per day, by kind (snipe / disenchant / vendor-flip / plan buys, AH deposits, mail = AH sales, merchants, other), and what the queue bought but hasn't sold yet (with average price paid). The ledger is in game since addon 1.6.0 and reaches disk on Reload.
+
+Settings (CraftAdvisorDB.settings, defaults in Core.lua): `minProfit` 50s, `vendorMinProfit` 2s, `snipePct` 70, `maxBuyUnit` 0 (no cap), `maxDeals` 30, `budgetPct` 25 (or `budget` copper), `postDuration` 2 (24 h), `minPostPct` 60.
+
 ## Never
 - Never present the sales estimate as exact counts: it is "≈ N sold" (only `certain` is exact, for commodities).
-- Never add AH automation (auto-buy, auto-post, scan loops): that is a ToS and ban risk.
+- Never add AH automation (auto-buy, auto-post, several actions per press, actions from timers or events): that is a ToS and ban risk. One user press = one action is the rule the trade queue follows.
 - `items.json` `buy` is not a vendor price (see reference.md).

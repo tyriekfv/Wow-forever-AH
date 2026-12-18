@@ -511,6 +511,52 @@ QuestieDB.npcData = [[return {
     $out = Run 'query\ah.ps1' @('lots', '1001', '-Settings', $settings)
     CheckMatch 'lots: price tiers of the snapshot' $out '(?s)price tiers from the snapshot.*1s00c\s+1.*2s00c\s+2'
 
+    # ------------------------------------------------------------------ plan.ps1 / gold.ps1 (trade queue)
+    Write-Host 'plan.ps1 and gold.ps1'
+    $addonDir = Join-Path $tmp 'addon'; New-Item -ItemType Directory -Force -Path $addonDir | Out-Null
+    $pj = Join-Path $tmp 'plan.json'
+    '[ { "a": "buy", "id": 2318, "qty": 20, "max": "60s", "use": "resell", "value": "1g", "why": "Leather is \"cheap\"" },
+       { "a": "post", "id": 4306, "qty": 20, "price": 2100, "floor": "15s" }, { "a": "cancel", "id": 4306 } ]' | Set-Content $pj -Encoding ASCII
+    $out = Run 'query\plan.ps1' @('-Steps', $pj, '-Note', 'test', '-AddonDir', $addonDir)
+    CheckMatch 'plan: summary line' $out 'PLAN: 3 step\(s\) written .*buy 1, post 1, cancel 1\); buys spend at most 12g00s'
+    $plan = Get-Content (Join-Path $addonDir 'Plan.lua') -Raw
+    CheckMatch 'plan: buy step with money in copper' $plan '\{ a = "buy", id = 2318, qty = 20, max = 6000, use = "resell", value = 10000, why = "Leather is \\"cheap\\"" \}'
+    CheckMatch 'plan: post step' $plan '\{ a = "post", id = 4306, qty = 20, price = 2100, floor = 1500 \}'
+    '[ { "a": "buy", "id": 2318, "qty": 5 } ]' | Set-Content $pj -Encoding ASCII
+    $out = Run 'query\plan.ps1' @('-Steps', $pj, '-AddonDir', $addonDir)
+    CheckMatch 'plan: a buy without max is refused' $out "ERROR: step 1: max '' is not a price"
+    CheckMatch 'plan: the refused plan did not overwrite the file' (Get-Content (Join-Path $addonDir 'Plan.lua') -Raw) 'id = 2318, qty = 20'
+    $out = Run 'query\plan.ps1' @('-Clear', '-AddonDir', $addonDir)
+    CheckMatch 'plan: -Clear' (Get-Content (Join-Path $addonDir 'Plan.lua') -Raw) 'CraftAdvisorPlan = nil'
+
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $day = (Get-Date).ToString('yyyy-MM-dd')
+    $gl = Join-Path $tmp 'gold.lua'
+    @"
+CraftAdvisorDB = {
+  ["gold"] = {
+    ["log"] = {
+      { ["t"] = $($now - 300), ["char"] = "Tester-", ["d"] = -98100, ["bal"] = 901900, ["ctx"] = "ah", ["tag"] = "plan", ["id"] = 2318 },
+      { ["t"] = $($now - 200), ["char"] = "Tester-", ["d"] = -150, ["bal"] = 901750, ["ctx"] = "ah", ["tag"] = "deposit", ["id"] = 2318 },
+      { ["t"] = $($now - 100), ["char"] = "Tester-", ["d"] = 125000, ["bal"] = 1026750, ["ctx"] = "mail" },
+    },
+    ["days"] = { ["Tester-|$day"] = { ["inc"] = 125000, ["out"] = 98250 } },
+  },
+  ["queue"] = {
+    ["steps"] = { { ["a"] = "post", ["id"] = 2318, ["qty"] = 18, ["src"] = "resell" } },
+    ["resell"] = { [2318] = 18 },
+    ["cost"] = { [2318] = { ["qty"] = 18, ["paid"] = 98100 } },
+  },
+  ["items"] = { [2318] = { ["name"] = "Light Leather" } },
+}
+"@ | Set-Content $gl -Encoding ASCII
+    $out = Run 'query\gold.ps1' @('-File', $gl, '-Days', '7')
+    CheckMatch 'gold: balance now' $out 'GOLD now: 102g67s \(Tester-'
+    CheckMatch 'gold: day totals' $out "$day\s+Tester-\s+12g50s\s+9g82s\s+2g67s"
+    CheckMatch 'gold: plan buys by kind' $out 'plan buys\s+-\s+9g81s\s+1'
+    CheckMatch 'gold: sales by mail' $out 'mail \(AH sales, other mail\)\s+12g50s'
+    CheckMatch 'gold: bought and not sold yet, with average price' $out 'resell\s+Light Leather\s+18\s+54s50c\s+9g81s'
+    CheckMatch 'gold: one waiting step counted as one' $out 'QUEUE: 1 step\(s\) waiting: 1 post \(resell\)'
+
     # ------------------------------------------------------------------ status.ps1
     Write-Host 'status.ps1 (read-only health check)'
     $out = Run 'query\status.ps1' @('-Settings', $settings)

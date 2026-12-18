@@ -1,0 +1,190 @@
+-- Tests for the trade queue (Trade.lua) and gold ledger (Ledger.lua) against a fake client.
+-- Run: lua5.1 tests/lua/test-trade.lua   (from the repo root). Exit code 0 = all passed.
+package.path = "tests/lua/?.lua;" .. package.path
+local M = require("mockwow")
+local ADDON = "skills/wow-forever/addon/CraftAdvisor"
+local passed, failed = 0, 0
+local function check(name, cond, info)
+    if cond then passed = passed + 1; io.write("  ok    ", name, "\n")
+    else failed = failed + 1; io.write("  FAIL  ", name, info and ("  (" .. tostring(info) .. ")") or "", "\n") end
+end
+
+-- items: 2589 Linen Cloth (commodity, vendor 13c), 2318 Light Leather (commodity), 9999 Green Sword (gear, DE),
+--        4306 Silk (commodity), 10940 Strange Dust (enchanting mat)
+M.items[2589] = { name = "Linen Cloth", sell = 13, commodity = true }
+M.items[2318] = { name = "Light Leather", sell = 15, commodity = true }
+M.items[9999] = { name = "Green Sword", sell = 500, classID = 2, quality = 2 }
+M.items[4306] = { name = "Silk Cloth", sell = 150, commodity = true }
+M.items[10940] = { name = "Strange Dust", sell = 0, commodity = true }
+
+-- TSM present: market values and disenchant value
+local tsm = { DBMarket = { [2318] = 10000, [4306] = 2000, [9999] = 12000, [10940] = 3000 }, Destroy = { [9999] = 15000 } }
+TSM_API = { GetCustomPriceValue = function(src, s) local id = tonumber(s:match("%d+")); return tsm[src] and tsm[src][id] end }
+
+-- a plan Claude wrote
+CraftAdvisorPlan = { made = 1799999000, note = "test plan", steps = {
+    { a = "buy", id = 2318, qty = 20, max = 6000, use = "resell", value = 10000, why = "cheap leather" },
+    { a = "bogus", id = 1 },
+} }
+
+local ns = M.Load(ADDON, { "Core.lua", "Inventory.lua", "Prices.lua", "Professions.lua", "MarketScan.lua", "LiveScan.lua",
+    "AhLog.lua", "Ledger.lua", "Trade.lua", "Commands.lua" })
+M.Fire("ADDON_LOADED", "CraftAdvisor")
+M.Fire("PLAYER_LOGIN")
+M.Run(1)
+
+print = print  -- (mock print collects output in M.printed)
+io.write("plan import\n")
+local q = CraftAdvisorDB.queue
+check("plan: valid step imported, bogus one dropped", #q.steps == 1 and q.steps[1].id == 2318 and q.steps[1].src == "plan", #q.steps)
+M.Fire("PLAYER_LOGIN"); M.Run(1)
+check("plan: the same plan is not imported twice", #q.steps == 1)
+
+io.write("commodity buy (two presses: start, confirm)\n")
+M.listings[2318] = { { 5000, 8 }, { 5500, 6, own = true }, { 5900, 10 }, { 7000, 50 } }
+M.Fire("AUCTION_HOUSE_SHOW"); M.Run(5)
+check("budget is 25% of gold", ns.budget == 250000, ns.budget)
+check("buy: ready, own listing ignored, stops at max", ns.trade.phase == "ready" and ns.trade.text:find("BUY 18 x Light Leather"), ns.trade.text)
+local n0 = #M.calls
+check("nothing protected was called before the press", n0 == 0, n0)
+ns.TradeNext()
+check("press 1 starts the purchase of 18", M.Last()[1] == "StartCommoditiesPurchase" and M.Last()[3] == 18)
+M.Fire("COMMODITY_PRICE_UPDATED", 5450, 5450 * 18); M.Run(0.1)
+check("quote within max: waits for a confirm press", ns.trade.phase == "confirm", ns.trade.phase)
+check("no confirm without a press", M.Last()[1] == "StartCommoditiesPurchase")
+ns.TradeNext()
+check("press 2 confirms", M.Last()[1] == "ConfirmCommoditiesPurchase" and M.Last()[3] == 18)
+M.SetMoney(M.money - 5450 * 18)
+M.Fire("COMMODITY_PURCHASE_SUCCEEDED"); M.Run(0.1)
+check("bought: plan step has 2 left", q.steps[1] and q.steps[1].qty == 2, q.steps[1] and q.steps[1].qty)
+check("bought for resale: a post step was queued", q.steps[2] and q.steps[2].a == "post" and q.steps[2].id == 2318 and q.steps[2].qty == 18)
+check("cost basis recorded", q.cost[2318] and q.cost[2318].qty == 18 and q.cost[2318].paid == 98100)
+check("spent counted against the budget", ns.spent == 98100, ns.spent)
+local last = CraftAdvisorDB.gold.log[#CraftAdvisorDB.gold.log]
+check("ledger: the money change is tagged as a plan buy at the AH", last.d == -98100 and last.ctx == "ah" and last.tag == "plan" and last.id == 2318)
+
+io.write("price rises between check and quote\n")
+M.listings[2318] = { { 5900, 10 } }
+M.Run(5)
+check("remaining 2 ready", ns.trade.phase == "ready" and ns.trade.text:find("BUY 2 x"), ns.trade.text)
+ns.TradeNext()
+M.Fire("COMMODITY_PRICE_UPDATED", 6500, 13000); M.Run(0.1)
+check("quote above max: purchase cancelled, nothing confirmed", M.Last()[1] == "CancelCommoditiesPurchase")
+M.listings[2318] = { { 6500, 10 } }
+M.Run(5)
+check("nothing at or below max now: step dropped", #q.steps == 1 and q.steps[1].a == "post", #q.steps)
+check("the resale post waits for the mailbox instead of being dropped", ns.trade.text:find("wait for items in your mailbox"), ns.trade.text)
+
+io.write("posting (undercut by 1c, floor from cost basis)\n")
+M.bags[0][1] = { 2318, 18 }   -- taken from the mailbox
+M.listings[2318] = { { 6500, 10 }, { 6400, 3, own = true } }
+ns.TradeNext(); M.Run(5)
+check("post ready at 1c under the cheapest other listing", ns.trade.text:find("POST 18 x Light Leather") and ns.trade.text:find("6499"), ns.trade.text)
+ns.TradeNext()
+local c = M.Last()
+check("PostCommodity with 18 at 6499, 24 h", c[1] == "PostCommodity" and c[5] == 18 and c[6] == 6499 and c[4] == 2, c[1])
+M.bags[0][1] = nil
+M.Fire("AUCTION_HOUSE_AUCTION_CREATED", 555); M.Run(1)
+check("posted: step removed, resale count cleared", #q.steps == 0 and q.resell[2318] == nil, #q.steps)
+
+io.write("floor protects against a troll listing\n")
+M.bags[0][2] = { 4306, 20 }
+table.insert(q.steps, { a = "post", id = 4306, qty = 20, src = "plan" })
+M.listings[4306] = { { 1, 1 }, { 2100, 40 } }
+ns.TradePrepare(); M.Run(5)
+check("1c listing is below 60% of market: kept, not posted", #q.steps == 0 and M.Printed("below your floor"))
+
+io.write("deals from the market scan\n")
+M.spells[13262] = true   -- can disenchant
+CraftAdvisorDB.market = { latest = { time = M.now, items = {
+    [2589] = { ladder = "5:40,20:100", q = 140, n = 10, med = 20 },          -- 5c < vendor 13c: 40 x 8c = 3s20c profit
+    [9999] = { ladder = "9000:1,25000:3", q = 4, n = 4, med = 25000 },         -- DE 15000*0.95 - 9000 = 5250 profit
+    [4306] = { ladder = "900:30,2100:200", q = 230, n = 20, med = 2100 },      -- snipe: 900 <= 70% of 2000, profit 1000/u * 30
+} } }
+ns.FindDeals()
+local srcs = {}
+for _, s in ipairs(q.steps) do srcs[s.src] = s end
+check("vendor deal: 40 Linen at max 5c", srcs.vendor and srcs.vendor.id == 2589 and srcs.vendor.qty == 40 and srcs.vendor.max == 5)
+check("disenchant deal: 1 Green Sword at max 90s", srcs.de and srcs.de.id == 9999 and srcs.de.qty == 1 and srcs.de.max == 9000)
+check("snipe deal: 30 Silk at max 9s, to resell", srcs.snipe and srcs.snipe.id == 4306 and srcs.snipe.qty == 30 and srcs.snipe.use == "resell")
+check("deals sorted by profit (snipe 30g first)", q.steps[1].src == "snipe", q.steps[1].src)
+M.spells[13262] = false
+ns.FindDeals(true)
+local hasDE = false
+for _, s in ipairs(q.steps) do if s.src == "de" then hasDE = true end end
+check("no Disenchant spell: no disenchant deals", not hasDE)
+
+io.write("gear buyout (one press, confirmed by the money leaving)\n")
+q.steps = { { a = "buy", id = 9999, qty = 1, max = 9000, src = "de", use = "de" } }
+M.listings[9999] = { { 8000, 2, 70 }, { 8800, 1, 71 }, { 8500, 1, 72, own = true } }
+ns.TradePrepare(); M.Run(5)
+check("stack rows and own listings skipped, 88s listing offered", ns.trade.text:find("BUY Green Sword") and ns.trade.text:find("8800"), ns.trade.text)
+ns.TradeNext()
+check("PlaceBid on auction 71 for its buyout", M.Last()[1] == "PlaceBid" and M.Last()[2] == 71 and M.Last()[3] == 8800)
+M.SetMoney(M.money - 8800); M.Run(1)
+check("bought for disenchanting", q.de[9999] == 1 and #q.steps == 0)
+
+io.write("budget\n")
+ns.spent = ns.budget - 100
+q.steps = { { a = "buy", id = 2318, qty = 5, max = 6000, src = "plan", use = "keep" } }
+M.listings[2318] = { { 5000, 10 } }
+ns.TradePrepare(); M.Run(5)
+check("over budget: no action offered", ns.trade.phase == "idle" and ns.trade.text:find("Over budget"), ns.trade.text)
+ns.spent = 0
+
+io.write("undercut check and cancel\n")
+M.owned = { { 801, 4306, 20, 3000 } }
+M.listings[4306] = { { 2500, 10 }, { 3000, 20, own = true } }
+q.steps = {}
+ns.CheckUndercuts(); M.Run(10)
+check("undercut auction queued to cancel", q.steps[1] and q.steps[1].a == "cancel" and q.steps[1].auction == 801, q.steps[1] and q.steps[1].a)
+M.Run(3)
+check("cancel ready", ns.trade.phase == "ready" and ns.trade.text:find("CANCEL"), ns.trade.text)
+ns.TradeNext()
+check("CancelAuction 801", M.Last()[1] == "CancelAuction" and M.Last()[2] == 801)
+M.owned = {}
+M.Fire("AUCTION_CANCELED", 801); M.Run(0.5)
+check("cancelled: repost queued", q.steps[1] and q.steps[1].a == "post" and q.steps[1].id == 4306 and q.steps[1].qty == 20)
+
+io.write("vendor flips at a merchant\n")
+M.Fire("AUCTION_HOUSE_CLOSED")
+q.vendor = { [2589] = 40 }
+M.bags[1][1] = { 2589, 20 }; M.bags[1][2] = { 2589, 20 }; M.bags[1][3] = { 2589, 50 }
+M.used = {}
+M.Fire("MERCHANT_SHOW")
+ns.SellVendorFlips()
+check("sells the two 20-stacks bought, not the player's own 50", #M.used == 2 and q.vendor[2589] == nil, #M.used)
+M.SetMoney(M.money + 520)
+last = CraftAdvisorDB.gold.log[#CraftAdvisorDB.gold.log]
+check("ledger: vendor income recorded", last.d == 520 and last.ctx == "vendor")
+M.Fire("MERCHANT_CLOSED")
+local inc, out = ns.GoldToday()
+check("today's totals", inc == 520 and out == 98100 + 8800, inc .. "/" .. out)
+
+io.write("no protected call happens outside a press\n")
+local before = #M.calls
+q.steps = { { a = "buy", id = 2318, qty = 5, max = 6000, src = "plan", use = "keep" } }
+M.Fire("AUCTION_HOUSE_SHOW"); M.Run(30)
+check("AH open, step ready, 30 s pass: still no call", #M.calls == before and ns.trade.phase == "ready")
+
+-- optional: write the saved data like the game does, for the PowerShell tests (gold.ps1)
+local out = os.getenv("WF_SAVEDVARS")
+if out then
+    local function ser(v, ind)
+        if type(v) == "table" then
+            local parts = {}
+            for k, x in pairs(v) do
+                if type(x) ~= "function" then
+                    local key = type(k) == "number" and ("[" .. k .. "]") or ("[\"" .. tostring(k) .. "\"]")
+                    table.insert(parts, ind .. "\t" .. key .. " = " .. ser(x, ind .. "\t") .. ",")
+                end
+            end
+            return "{\n" .. table.concat(parts, "\n") .. "\n" .. ind .. "}"
+        elseif type(v) == "string" then return string.format("%q", v)
+        else return tostring(v) end
+    end
+    local f = assert(io.open(out, "w")); f:write("\nCraftAdvisorDB = " .. ser(CraftAdvisorDB, "") .. "\n"); f:close()
+end
+
+io.write(string.format("\n%s: %d passed, %d failed\n", failed == 0 and "all tests passed" or "FAILED", passed, failed))
+os.exit(failed == 0 and 0 or 1)

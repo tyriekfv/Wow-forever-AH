@@ -14,7 +14,7 @@ function Line($name, $ok, $text) { '{0,-18}{1}{2}' -f "${name}:", $(if ($ok) { '
 
 if (-not (Test-Path $Settings)) { Line 'settings' $false "none at $Settings - run scripts\setup\setup.ps1 -NonInteractive (docs\setup.md)"; exit 0 }
 $cfg = Get-WfSettings $Settings
-Line 'settings' $true "$Settings (AH data: $($cfg.cloud.repo), $($cfg.cloud.region) house $($cfg.cloud.house)$(if ($cfg.faction) { ", faction = $($cfg.faction)" }))"
+Line 'settings' $true "$Settings (AH data: $(if ($cfg.cloud.repo) { "$($cfg.cloud.repo), $($cfg.cloud.region) house $($cfg.cloud.house)" } else { 'TSM + in-game scans' })$(if ($cfg.faction) { ", faction = $($cfg.faction)" }))"
 $profilePath = Join-Path (Split-Path $Settings) 'profile.md'
 Line 'profile' (Test-Path $profilePath) $(if (Test-Path $profilePath) { $profilePath } else { "no profile.md next to the settings - run setup" })
 
@@ -53,7 +53,8 @@ else { $n = 0; foreach ($pc in $cat.recipes.Values) { $n += $pc.Count }
 # ---- AH data
 $snap = Get-WfSnapshotUnix $cfg.dataDir
 $hint = "run scripts\data\sync.ps1 and read its last line; if the cloud has not updated for hours, the collector of $($cfg.cloud.repo) is not running (its Actions page; the cron-job.org trigger or its token may have expired)"
-if (-not $snap) { Line 'AH snapshot' $false "none yet - $hint" }
+if (-not $cfg.cloud.repo) { Line 'AH snapshot' $true 'cloud data off - prices come from TSM and the in-game market scans' }
+elseif (-not $snap) { Line 'AH snapshot' $false "none yet - $hint" }
 else { $h = AgoHours $snap; Line 'AH snapshot' ($h -le 2.1) "$(LocalT $snap) local, $(Ago $snap)$(if ($h -gt 2.1) { " - $hint" })" }
 if ($cfg.PSObject.Properties['dataSource'] -and $cfg.dataSource -eq 'local') { "               note: dataSource = local in settings.json is ignored since 2.0.0 (data always comes from the cloud)" }
 $log = Join-Path $cfg.dataDir 'fetch.log'

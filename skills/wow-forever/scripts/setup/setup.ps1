@@ -33,6 +33,12 @@ if (-not (Test-Path $settingsPath)) {
     Write-Ok "created $settingsPath"
 }
 $settingsText = Get-Content $settingsPath -Raw
+# the original author's hourly cloud feed is not used: prices come from TSM and the in-game scans
+if ($settingsText -match '"repo":\s*"Yborshik/wow-forever-data"') {
+    $settingsText = $settingsText -replace '"repo":\s*"Yborshik/wow-forever-data"', '"repo": ""'
+    [IO.File]::WriteAllText($settingsPath, $settingsText, (New-Object Text.UTF8Encoding($false)))
+    Write-Ok 'cloud AH data switched off in settings.json (prices come from TSM)'
+}
 $settings = $settingsText | ConvertFrom-Json
 $summary.settings = $settingsPath
 . (Join-Path $here '..\lib\common.ps1')
@@ -105,8 +111,13 @@ $summary.priceAddon = if ($priceDeps) { $priceDeps -join ', ' } else { 'missing 
 # ---------- 4. AH data ----------
 Write-Step 'Auction house data'
 $cfgNow = Get-WfSettings $settingsPath
-Write-Ok "hourly data for $($cfgNow.cloud.region.ToUpper()) auction house $($cfgNow.cloud.house) from github.com/$($cfgNow.cloud.repo) (no API key needed)"
-$summary.ahData = "$($cfgNow.cloud.repo) ($($cfgNow.cloud.region) house $($cfgNow.cloud.house))"
+if ($cfgNow.cloud.repo) {
+    Write-Ok "hourly data for $($cfgNow.cloud.region.ToUpper()) auction house $($cfgNow.cloud.house) from github.com/$($cfgNow.cloud.repo) (no API key needed)"
+    $summary.ahData = "$($cfgNow.cloud.repo) ($($cfgNow.cloud.region) house $($cfgNow.cloud.house))"
+} else {
+    Write-Ok 'prices from TSM and in-game scans (cloud AH data off)'
+    $summary.ahData = 'TSM + in-game scans (cloud off)'
+}
 
 # ---------- 4b. recipe catalog (wago.tools client tables + CraftLib + Recipe Registry + QuestieDB) ----------
 Write-Step 'Recipe catalog'
@@ -128,7 +139,7 @@ if (-not (Test-Path $profilePath)) {
 - Account folder(s): $((@($accounts | ForEach-Object { '`' + $_.FullName + '`' })) -join ', ')
 - Characters (WTF folders): $(@($chars) -join ', ')
 - Faction / ruleset: (fill in, e.g. Horde, PvP)
-- AH data: $($cfgNow.cloud.region.ToUpper()) auction house $($cfgNow.cloud.house) (cloud)
+- AH data: $(if ($cfgNow.cloud.repo) { "$($cfgNow.cloud.region.ToUpper()) auction house $($cfgNow.cloud.house) (cloud)" } else { 'TSM + in-game scans' })
 
 ## Notes
 (Claude adds facts here: professions per character, goals, preferences.)
@@ -144,7 +155,8 @@ Write-Step 'Next steps'
 $next = New-Object System.Collections.Generic.List[string]
 if ($summary.addon -like 'installed-new*' -or $summary.addon -like '*new files*') { $next.Add('restart the game client so it loads CraftAdvisor') } else { $next.Add('/reload in game') }
 $next.Add('in game at the auction house: Scan professions (and Scan market once), then Reload')
-$next.Add('AH data: run scripts\data\sync.ps1 once (a few seconds); after that analyze -Refresh keeps it current')
+if ($cfgNow.cloud.repo) { $next.Add('AH data: run scripts\data\sync.ps1 once (a few seconds); after that analyze -Refresh keeps it current') }
+else { $next.Add('at the auction house: TSM scan and CraftAdvisor Scan market, then Save + Reload') }
 foreach ($n in $next) { Write-Host "   - $n" }
 $summary.next = ($next -join ' | ')
 if ($interactive) { Write-Host ''; Read-Host 'Press Enter to close' | Out-Null }

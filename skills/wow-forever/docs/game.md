@@ -17,6 +17,6 @@ The game is newer than most training data. **Do not answer game facts from memor
 ## How addons work (explain this when asked "why can't you connect directly")
 
 - Addon Lua runs in a **sandbox**: no network, no file I/O, no OS calls. This is deliberate, both for security (stopping account theft) and against bots.
-- Reading game memory or injecting code counts as cheating, and the anticheat (Warden) bans for it. **Never suggest or build this**, and never build anything that automates gameplay or AH actions (auto-buy, auto-post, scan loops without a click).
+- Reading game memory or injecting code counts as cheating, and the anticheat (Warden) bans for it. **Never suggest or build this**, and never build anything that automates gameplay or AH actions (auto-buy, auto-post, scan loops without a click). Buying, posting and cancelling are protected: one hardware event (click / key press) allows one such call, which is how CraftAdvisor's trade queue works (Next = one action).
 - The only legitimate channel from the game to Claude is **SavedVariables**, which the game writes to disk on `/reload`, logout or character switch.
 - The Battle.net Game Data API serves Forever auctions (public data only: no characters, bags, gold or sales). Account data comes only from CraftAdvisor.

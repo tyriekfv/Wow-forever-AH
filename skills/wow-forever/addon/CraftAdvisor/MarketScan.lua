@@ -103,6 +103,7 @@ local function FinishMarket(acc, numListings, startedAt)
                  sellers = track and bySeller or nil, by = ns.replicateBy }
     ns.marketBusy = false
     print(string.format("|cff33ff99CraftAdvisor|r market scan saved: %d listings, %d items.", numListings, itemCount))
+    if ns.FindDeals then pcall(ns.FindDeals, true) end   -- Trade.lua: queue the deals in this scan
     StaticPopup_Show("CRAFTADVISOR_SAVE")
 end
 

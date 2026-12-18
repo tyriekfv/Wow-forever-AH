@@ -53,13 +53,20 @@ powershell -ExecutionPolicy Bypass -File "<папка скіла>\scripts\query\
 ```
 Команди: `find`, `price`, `history`, `lots`, `sales`, `movers`, `deals`, `top`. Без аргументів скрипт виводить довідку.
 
-## Звідки беруться ціни
+## Where prices come from
 
-Публічний репозиторій [wow-forever-data](https://github.com/Yborshik/wow-forever-data) — це окремий проєкт: щогодини він сам завантажує аукціон EU 113 з Battle.net API через GitHub Actions і викладає готові дані: ціни, історію, оцінку продажів, назви предметів. Скіл лише стягує їх (`scripts\data\sync.ps1`; Claude запускає його сам). Перший раз це кілька секунд і близько 2 МБ, далі лише змінені файли. Дані з'являються на кілька хвилин пізніше, ніж в API (Blizzard оновлює о :22 UTC).
+Prices come from **TradeSkillMaster** in game: market value, historical value, minimum buyout and disenchant value. CraftAdvisor saves them on every Save + Reload. Depth and every price tier come from CraftAdvisor's **Scan market**. The cloud price feed is off.
 
-Інший аукціонний дім чи регіон: зроби форк wow-forever-data, вкажи в ньому свій дім і ключ API, а в `settings.json` — свій `cloud.repo` і `cloud.house`. До версії 2.0.0 скіл умів збирати ціни сам з цього ПК; цю можливість прибрано.
+## Trading at the auction house
 
-Скани з гри, дані CraftAdvisor і `game-scans` завжди лишаються локальними.
+Open the AH: the **CraftAdvisor Trade** panel appears next to it.
+
+1. **Scan:** a TSM scan, then CraftAdvisor **Scan market**. Deals are found automatically: snipes, disenchant buys (if you know Disenchant) and items cheaper than a merchant pays.
+2. **Optional:** Save + Reload, ask Claude for a plan, then `/reload`. The plan joins the queue.
+3. **Press Next (or your bound key) once per action.** Every press does one thing (buy, post or cancel) after checking the live listing against the step's price limit. WoW allows only one AH action per click; the addon never acts by itself.
+4. Bought items arrive by mail. Take them, come back, and their post steps continue. Sell vendor flips with the button at a merchant; disenchant with the panel's Disenchant button.
+
+Bind a key: Key Bindings → AddOns → CraftAdvisor. Gold earned and spent is tracked in game; `/ca gold` shows today, and Claude's `gold.ps1` shows the full report.
 
 ## Налаштування
 
