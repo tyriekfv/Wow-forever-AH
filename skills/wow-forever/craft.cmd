@@ -5,7 +5,7 @@ chcp 65001 >nul
 cd /d "%USERPROFILE%"
 set "CLAUDE=claude"
 if exist "%USERPROFILE%\.local\bin\claude.exe" set "CLAUDE=%USERPROFILE%\.local\bin\claude.exe"
-"%CLAUDE%" --model sonnet "що зараз краще скрафтити?"
+"%CLAUDE%" --model sonnet "what is best to craft right now?"
 if errorlevel 1 (
   echo.
   echo Claude Code did not start or is not installed. Nothing was installed or changed.

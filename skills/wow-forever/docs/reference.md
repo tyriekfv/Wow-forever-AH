@@ -1,6 +1,6 @@
 # WoW Forever — trade reference (sub-skill of wow-forever)
 
-Details behind `docs\trade.md`. **Don't read this for a normal "що крафтити" report.** Read the section you need when you debug the data, change the scripts or addon, or answer a question about the API, sellers, the collector or the recipe catalog.
+Details behind `docs\trade.md`. **Don't read this for a normal "what to craft" report.** Read the section you need when you debug the data, change the scripts or addon, or answer a question about the API, sellers, the collector or the recipe catalog.
 
 ## Data pipeline (in-game side)
 

@@ -1,6 +1,6 @@
 ---
 name: wow-forever
-description: Context for World of Warcraft Forever (WoW Forever, "вов", "WoW") — the user's install, characters, addons, the CraftAdvisor addon and AH tools, and how addons can and cannot work. Use whenever the user talks about WoW / WoW Forever, their characters, addons, the game client, or anything in-game — including trade, professions, crafting, auction house/аукціон, prices, gold making, "що крафтити", "проаналізуй", or setting up these tools ("налаштуй", setup).
+description: Context for World of Warcraft Forever (WoW Forever, "WoW") — the user's install, characters, addons, the CraftAdvisor addon and AH tools, and how addons can and cannot work. Use whenever the user talks about WoW / WoW Forever, their characters, addons, the game client, or anything in-game — including trade, professions, crafting, auction house, prices, gold making, "plan", "what to craft", "analyze", or setting up these tools ("set up", "update the addon").
 ---
 
 # WoW Forever
@@ -12,7 +12,7 @@ Shareable skill: no personal data here. Reply in the user's language.
 
 | File | When |
 |---|---|
-| `docs\trade.md` | crafting, professions, AH, prices, inventory, gold, "що крафтити", "проаналізуй". **Always before answering these** |
+| `docs\trade.md` | crafting, professions, AH, prices, inventory, gold, trade plans, "what to craft", "analyze". **Always before answering these** |
 | `docs\reference.md` | details behind trade.md (CraftAdvisorDB schema, cloud AH data, sellers, item index, recipe catalog), only when needed |
 | `docs\setup.md` | setup, reinstall/update, missing requirements |
 | `docs\dev.md` | editing the addon or scripts (file map is there) |

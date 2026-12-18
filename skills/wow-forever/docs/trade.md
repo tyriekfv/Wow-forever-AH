@@ -1,6 +1,6 @@
 # WoW Forever — trade & crafting (sub-skill of wow-forever)
 
-Read this for professions, crafting, the AH, prices, gold, "що крафтити", "проаналізуй". The user's paths, characters and AH house are in `%USERPROFILE%\wow-forever-ah\profile.md`.
+Read this for professions, crafting, the AH, prices, gold, trade plans, "what to craft", "analyze". The user's paths, characters and AH house are in `%USERPROFILE%\wow-forever-ah\profile.md`.
 Schema, the cloud AH data, sellers, the item index and the recipe catalog are in **`docs\reference.md`**: open it only when a question needs those details.
 
 Scripts: `$q = "<skill>\scripts\query"`; `$d = "<skill>\scripts\data"`.
@@ -20,18 +20,18 @@ Scripts: `$q = "<skill>\scripts\query"`; `$d = "<skill>\scripts\data"`.
 - **Fresh prices need the user in game:** a TSM scan and CraftAdvisor "Scan market" at the AH, then Save + Reload. Say how old `pricesUpdated` and the last market scan are before trusting them.
 - Do ask for "Scan professions" (CraftAdvisor window: minimap icon or `/ca`; or `/ca update`) when recipes or inventory are stale, or a character was never scanned. Open the bank first if it changed.
 
-## "Що крафтити": one command
+## "What to craft": one command
 
 `& "$q\analyze.ps1" -Refresh [-Char <Name>] [-Batch N] [-All]` prints, per character and profession, the **profitable** recipes sorted by profit; losing ones are collapsed into one line (`-All` lists them). `-Refresh` runs `sync.ps1` first (skip it in plan mode). The header gives the snapshot time **and its age** (all times are local).
 The report prints its own legend for every column and flag right under the header: read it there, it is the single source (don't restate it from memory). On a repeat run in the same conversation add **`-NoLegend`** (saves ~2.5k characters). `cost` walks the AH ladder for `-Batch` crafts (default 1); `sell` is the AH min (what sellers ask); **`profit`/`margin%` use the expected price = min(`sell`, `sold@`)**, i.e. what buyers really paid when that is below the asking price, so a recipe that only looks good at the asking price is already among the losing ones; `s2h`/`s7h`/`s24h`/`s7d` (units sold) and `sold@` (their avg price) are estimates; `N10` says how many crafts fit before reagents get 10% dearer. A `STALE DATA:` line in the header means the snapshot is over 2 h old: say so, and run `scripts\query\status.ps1` if `-Refresh` doesn't cure it.
 After each profession:
 - **SKILL-UP**: the 6 cheapest known recipes per expected skill point (net cost after selling the result ÷ chance). The chance is the real one at the current skill (colours from the game's client tables, via the recipe catalog) and `colours` says when each recipe turns yellow/green/grey.
-- **WORTH LEARNING**: up to 3 recipes the character does **not** know but can learn right now (trainer, vendor, pattern on the AH) that earn per craft, with where to get them, sales and the note `BEATS every known recipe`. **When that note is there, lead the answer with that recipe** ("купи рецепт X"), not with the known ones. The cost of the pattern is in `get`; relate it to profit/craft and `s24h` (how many crafts pay it back, and whether the market takes that many).
+- **WORTH LEARNING**: up to 3 recipes the character does **not** know but can learn right now (trainer, vendor, pattern on the AH) that earn per craft, with where to get them, sales and the note `BEATS every known recipe`. **When that note is there, lead the answer with that recipe** ("buy recipe X"), not with the known ones. The cost of the pattern is in `get`; relate it to profit/craft and `s24h` (how many crafts pay it back, and whether the market takes that many).
 - **WORTH LEARNING, RESTRICTED VENDOR**: up to 6 more that earn per craft but whose pattern vendor needs reputation or is of the other faction (note says which). Show them too, with the note: the user decides whether they can get them.
 - up to 3 **`TIP:`** lines: recipes that make the next 40 skill points cheaper.
 At the end: **MAKE vs BUY** for every craftable intermediate used by those recipes.
 
-**"Як прокачати / який рецепт купити для скілу" → `-Learn`:** `& "$q\analyze.ps1" -Learn [-Brief] [-Char <Name>] [-Prof <text>] [-Target N]` (default target = the profession's current max). Use **`-Brief`** unless the user asks for every learnable recipe: it prints only ROUTE and RECIPES TO GET (~3k characters instead of ~15k). It prints:
+**"How to level / which recipe to buy for skill" → `-Learn`:** `& "$q\analyze.ps1" -Learn [-Brief] [-Char <Name>] [-Prof <text>] [-Target N]` (default target = the profession's current max). Use **`-Brief`** unless the user asks for every learnable recipe: it prints only ROUTE and RECIPES TO GET (~3k characters instead of ~15k). It prints:
 - **ROUTE**: skill ranges, the recipe for each, colour, expected crafts and cost (negative = earns), and how to get it (`known` / `learn at 150 [CraftLib]: trainer, cost ?` / `trainer 12s00c: <trainer>` / `vendor <price>: <NPC>, <zone> (H)` / `AH <price>: Pattern: ...`; when the pattern is cheaper elsewhere it adds `; also AH <price>` or `; not on the AH`, quote both prices), plus depth and sales of the result. The `[source]` after the learn skill: `client` = from the pattern item (exact), `CraftLib` / `RR` = public lists for trainer recipes, `override` = checked in game, `~N [est]` = estimate (say so);
 - **RECIPES TO GET**: what to buy/learn and how much each saves on the route (`needed` = no other usable recipe for some levels);
 - **RECIPES YOU CAN STILL LEARN** before the target with cost, sell, net/craft and sales, then the ones not obtainable now (left out with `-Brief`).
@@ -44,7 +44,7 @@ The route sells results at min(AH min, avg really sold), and only about one day 
 
 **Several crafts → `-Plan`**, not hand calculations: `& "$q\analyze.ps1" -Plan "Dark Leather Tunic:3,Handstitched Leather Pants:6"` (`:N`, `xN` or `*N`; a unique part of the name works, an ambiguous one prints `ERROR:` with the candidates). It prints per recipe cost/craft at that volume, sell, BE, vend, profit, 3h trend, N10 and warnings (`FLOOD`, `cost +10% after N`, `more than listed`); then one reagent table (bags+bank used first and shared between recipes, intermediates crafted when cheaper, purchases priced at the total qty), the lists CRAFT FIRST / BUY AT VENDOR / BUY ON AH (with the most expensive lot needed), cash to spend, own materials used, revenue and profit (at the expected price, like the report). The AH deposit is not included.
 
-**"Що продати / що в сумках" → `-Inventory`:** `& "$q\analyze.ps1" -Inventory [-Char <Name>] [-Top N]` lists bags+bank by value: AH price (expected), vendor price, where it sells better (`AH`, `VENDOR`, `AH (no sales seen - slow)`, `AH (more than sells in a day)`), depth, sales, and `reagent` for items the user's own recipes consume (compare with the craft profit before advising to sell those). Soulbound items can't be told apart: they show a vendor value only.
+**"What to sell / what is in my bags" → `-Inventory`:** `& "$q\analyze.ps1" -Inventory [-Char <Name>] [-Top N]` lists bags+bank by value: AH price (expected), vendor price, where it sells better (`AH`, `VENDOR`, `AH (no sales seen - slow)`, `AH (more than sells in a day)`), depth, sales, and `reagent` for items the user's own recipes consume (compare with the craft profit before advising to sell those). Soulbound items can't be told apart: they show a vendor value only.
 
 This is normally enough. Use `ah.ps1` only for follow-ups.
 

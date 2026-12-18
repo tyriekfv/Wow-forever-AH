@@ -1,98 +1,78 @@
-# WoW Forever — помічник з крафту й аукціону для Claude Code
+# WoW Forever AH — gold-making assistant for Claude Code
 
-Скіл для [Claude Code](https://claude.com/claude-code). Він знає про WoW Forever, бачить твій інвентар і рецепти через аддон CraftAdvisor і цін на аукціоні. На основі цього він радить, що вигідно крафтити, скільки штук і що докупити.
+A private [Claude Code](https://claude.com/claude-code) plugin plus the in-game addon **CraftAdvisor**. Claude reads your TradeSkillMaster prices, your bags and the market scans, decides what is most profitable, and writes a plan. In game you only press buttons: **Next** at the auction house, **Collect all** at the mailbox, **Sell junk + vendor items** at a merchant.
 
-## Що потрібно
+## What you need
 
-- Windows і встановлений WoW Forever
-- [Claude Code](https://claude.com/claude-code)
-- аддон **TradeSkillMaster (або Auctionator)** з CurseForge, обов'язково (достатньо одного)
-- гра на EU, аукціонний дім 113: щогодинні ціни для нього скіл бере з хмари, без заходу в гру й без жодних ключів
+- Windows with WoW Forever installed
+- [Claude Code](https://claude.com/claude-code) on your PC (the command-line tool, `claude` in PowerShell)
+- the **TradeSkillMaster** addon (Auctionator also works as a fallback)
 
-## Встановлення
+## Install the addon (no Claude needed)
 
-1. У Claude Code виконай дві команди:
-   ```
-   /plugin marketplace add tyriekfv/Wow-forever-AH
-   /plugin install wow-forever@wow-forever
-   ```
-   Потім перезапусти Claude Code, щоб скіл підхопився.
-2. Попроси Claude Code «налаштуй wow-forever». Він запустить налаштування сам і спитає тебе хіба що шлях до гри, якщо не знайде його. Скрипт:
-   - знайде гру (або спитає шлях до папки `_forever_`);
-   - встановить аддон **CraftAdvisor** у гру;
-   - створить `%USERPROFILE%\wow-forever-ah\` з `settings.json` і `profile.md`;
-   - один раз завантажить ціни аукціону з хмари (кілька секунд).
-3. Запусти гру. Якщо гра вже була відкрита, перезапусти клієнт, щоб з'явився новий аддон. Біля мінікарти з'явиться кругла кнопка CraftAdvisor (з монетами). Клік по ній відкриває вікно аддона: кнопки сканування, стан даних і налаштування. Те саме вікно відкриває команда `/ca`.
-4. У вікні аддона є три кнопки сканування:
-   - **Scan market** — повний знімок аукціону (не частіше ніж раз на 15 хв);
-   - **Scan professions** — зчитує рецепти всіх професій персонажа;
-   - **Refresh my items** — живі ціни лише твоїх предметів (твої лоти, вироби й реагенти твоїх рецептів), без 15-хвилинного ліміту, приблизно 2 с на предмет. Зручно перед крафтом чи виставленням. Повторне натискання зупиняє.
+1. On this GitHub page click **Code → Download ZIP** and unzip it anywhere (for example your Desktop).
+2. Close WoW.
+3. Open the unzipped folder and double-click **`install-addon.cmd`**. It finds your `_forever_` game folder (or asks for it) and copies CraftAdvisor into `Interface\AddOns`.
+4. Start WoW. A round CraftAdvisor button appears by the minimap (`/ca` opens the same window).
 
-   Після сканування натисни **Reload**, щоб дані записалися на диск. Повтори на кожному персонажі з професіями.
-5. Щоб швидко спитати «що зараз краще скрафтити?», запусти `%USERPROFILE%\wow-forever-ah\craft.cmd` подвійним кліком. Відкриється Claude Code на моделі Sonnet (вона швидша й дешевша за Opus) одразу з цим питанням. Після відповіді можна ставити уточнення в тому ж вікні, а `/exit` закриває його.
+To update the addon later: download the ZIP again and double-click `install-addon.cmd` again, then restart WoW.
 
-Файли плагіна лежать у `%USERPROFILE%\.claude\plugins\cache\...`, і шлях змінюється з кожною версією. Тому скрипти простіше запускати через Claude: він знає, де вони.
+## Install the plugin (so Claude can plan for you)
 
-## Звичайний цикл
-
-Ціни аукціону Claude сам підтягує з хмари перед кожним аналізом, нічого запускати у фоні не треба. Кнопку **Scan professions** натискай, коли вивчив нові рецепти або змінився інвентар. **Scan market** у грі потрібна лише тоді, коли хочеш ціни просто зараз (хмара оновлюється раз на годину) або імена продавців.
-
-## Користування
-
-Відкрий Claude Code і просто запитай: «що мені крафтити?», «проаналізуй ринок шкіри», «як прокачати шкірництво до 150 найдешевше?», «який рецепт купити, щоб дешевше качати професію?». Для прокачки Claude будує маршрут: які відомі рецепти крафтити на яких рівнях і які нові варто вивчити (у тренера, у вендора або викрійку з аукціону), скільки це коштуватиме і де їх узяти (вендор з ім'ям, зоною й фракцією, тренер або викрійка з аукціону). Каталог рецептів скіл збирає сам із публічних даних. Рецепти, реагенти, кольори прокачки й викрійки беруться з таблиць клієнта гри (wago.tools). Рівень, на якому тренер навчає рецепту, береться з CraftLib і Recipe Registry, а хто продає викрійки — з QuestieDB. Каталог перебудовується сам, коли оновилася гра; першого разу йому потрібен інтернет на кілька секунд. Ціну навчання в тренера ці джерела не знають. Перевірені в грі ціни можна дописати в `skills\wow-forever\data\trainer-overrides.json`.
-Claude сам прочитає дані й завантажить свіжі ціни.
-
-**Чи це реально продається?** Порівнюючи погодинні знімки аукціону лот за лотом, скіл оцінює, що було куплено, а що скасовано чи прострочено, і за якою ціною насправді продавалось. Питай: «чи продається Dark Leather Tunic?». Хмара збирає ці дані цілодобово.
-**Твій журнал аукціону:** CraftAdvisor записує, що ти виставив, скасував і купив, а також що забрав з пошти. Продажі й прострочені лоти він бере з листів аукціону, коли ти відкриваєш скриньку. Він лише спостерігає за твоїми діями й нічого не робить сам. Питай: «що я продав за тиждень і почім?», «покажи мій журнал аукціону».
-
-## Швидкі запити до бази аукціону
-
-Claude користується ними сам, але їх можна запускати й вручну (спитай Claude, де лежить папка скіла):
+In PowerShell:
 ```
-powershell -ExecutionPolicy Bypass -File "<папка скіла>\scripts\query\ah.ps1" price "Light Leather"
+claude plugin marketplace add tyriekfv/Wow-forever-AH
+claude plugin install wow-forever@wow-forever
 ```
-Команди: `find`, `price`, `history`, `lots`, `sales`, `movers`, `deals`, `top`. Без аргументів скрипт виводить довідку.
+Then start `claude` and say **"set up wow-forever"**: it runs the full setup (settings, profile, addon) and asks for the game folder only if it can't find it.
+
+To update the plugin: `claude plugin marketplace update wow-forever`, then `claude plugin update wow-forever@wow-forever`, then ask Claude to **"update the addon"** and restart WoW.
+
+## The loop
+
+1. In game at the auction house: run a **TSM scan**, then CraftAdvisor **Scan market**, then **Save + Reload** (or `/reload`).
+2. In PowerShell: `claude`, then say **"plan"**. Claude decides everything — what to post, what to buy out, snipes, disenchant buys, what to sell to a merchant — and writes the plan into the addon.
+3. In game: `/reload`, open the auction house and press **Next** (or your bound key) once per action.
+4. Bought items arrive by mail: press **Collect all** at the mailbox, then go back to the AH and keep pressing Next.
+5. At any merchant press **Sell junk + vendor items**.
+
+Bind a key for Next: Game Menu → Options → Key Bindings → AddOns → CraftAdvisor.
+
+## Trading rules the addon follows
+
+- **One press = one auction house action** (buy, post or cancel). WoW allows nothing else; the addon never acts by itself, from timers or events.
+- **Nothing is ever undercut.** Items are posted at the market price. If others list below market, they are bought out first when reselling them at market pays and fits your gold; otherwise your items go up at market anyway.
+- **Plans always fit your gold**, so they can be completed in full.
+- **Merchant sales always make money:** only grey junk and items Claude marked because a merchant pays more than the AH.
+- Every press checks the live listing against the step's price limit first.
 
 ## Where prices come from
 
-Prices come from **TradeSkillMaster** in game: market value, historical value, minimum buyout and disenchant value. CraftAdvisor saves them on every Save + Reload. Depth and every price tier come from CraftAdvisor's **Scan market**. The cloud price feed is off.
+**TradeSkillMaster** in game: market value, historical value, minimum buyout and disenchant value. CraftAdvisor saves them on every Save + Reload. Depth and every price tier come from CraftAdvisor's **Scan market**.
 
-## Trading at the auction house
+## Gold tracking
 
-Open the AH: the **CraftAdvisor Trade** panel appears next to it.
+Gold earned and spent is tracked in game. `/ca gold` shows today; ask Claude for **"my gold report"** for days, kinds (sales, buys, deposits, merchant) and what was bought but not sold yet.
 
-1. **Scan:** a TSM scan, then CraftAdvisor **Scan market**. Deals are found automatically: snipes, disenchant buys (if you know Disenchant) and items cheaper than a merchant pays.
-2. Save + Reload and ask Claude for a plan. Claude decides everything (what to post, buy out, vendor); then `/reload`. The plan joins the queue.
-3. **Press Next (or your bound key) once per action.** Every press does one thing (buy, post or cancel) after checking the live listing against the step's price limit. WoW allows only one AH action per click; the addon never acts by itself.
-   Nothing is ever undercut: items are posted at the market price. If others list below market, they are bought out first when reselling them at market pays and fits your gold; otherwise your items go up at market anyway. Claude's plans are checked against your gold so they can always be completed in full.
-4. Bought items arrive by mail. At the mailbox press **Collect all** (under the mail window); come back, and their post steps continue. At a merchant press **Sell junk + vendor items**: it sells grey items and what the plan or the deals marked for the merchant, only when that pays. Disenchant with the panel's Disenchant button.
+## Settings
 
-Bind a key: Key Bindings → AddOns → CraftAdvisor. Gold earned and spent is tracked in game; `/ca gold` shows today, and Claude's `gold.ps1` shows the full report.
+`%USERPROFILE%\wow-forever-ah\settings.json` (created by setup):
 
-## Налаштування
-
-`%USERPROFILE%\wow-forever-ah\settings.json`:
-
-| Параметр | Що задає |
+| Setting | What it does |
 |---|---|
-| `wowPath` | папка `_forever_` |
-| `keepItems` | item ids Claude's plans never sell or post (things you use yourself) |
-| `faction` | `H` або `A` (необов'язково): маршрут прокачки не пропонує вендорів іншої фракції |
-| `cloud` | звідки брати ціни аукціону (див. вище) |
-| `historyDailyDays` | скільки зберігати історію цін зі сканів у грі |
-| `gameScanDays` | скільки днів зберігати повні копії сканів, зроблених у грі (історія цін з них зберігається довше) |
+| `wowPath` | the `_forever_` game folder |
+| `keepItems` | item ids Claude's plans never sell, post or vendor (things you use yourself) |
+| `faction` | `H` or `A` (optional) |
 
-Налаштування самого аддона змінюються в грі, у вікні CraftAdvisor (кнопка біля мінікарти або `/ca`):
-- **Save seller names in market scans** — зберігати імена продавців (за замовчуванням вимкнено);
-- **Market scans kept until Reload** — скільки останніх сканів аддон тримає у своєму файлі (1–3). Після кожного Reload скрипти копіюють кожен скан в окремий файл у `%USERPROFILE%\wow-forever-ah\data\game-scans\`, тож історія не губиться, а файл аддона лишається малим.
+In-game settings are in the CraftAdvisor window (minimap button or `/ca`).
 
-## Оновлення скіла
+## Crafting (later)
 
-У Claude Code виконай `/plugin marketplace update wow-forever` і перезапусти його. Потім попроси Claude «онови аддон» (це `setup.cmd -AddonOnly`) і в грі набери `/reload`. Після оновлення до 2.0.0 вікно `ah-watch` більше не потрібне: закрий його, а ярлик `ah-watch.cmd` налаштування прибере саме.
-Твої налаштування, профіль і дані лежать окремо, в `%USERPROFILE%\wow-forever-ah\`, тож оновлення їх не зачіпає.
+When there is gold for it, Claude can also tell you what to craft, how to level a profession cheaply, and which recipes to buy: just ask (for example "what should I craft?").
 
-## Безпека й правила гри
+## Files
 
-- Аддон нічого не робить на аукціоні сам. Він лише читає дані, коли ти натискаєш кнопку. Автоматичні покупки й виставлення лотів заборонені правилами гри, і їх тут немає.
-- Імена продавців за замовчуванням не зберігаються. Якщо хочеш бачити, хто що продає, відкрий вікно CraftAdvisor і постав галочку **Save seller names in market scans**. Вона подіє з наступного Scan market.
-- Скілу не потрібні жодні ключі чи паролі. Якщо в тебе лишився файл `%USERPROFILE%\.bnet-api.json` від старої версії, його можна видалити.
+- `install-addon.cmd` — installs or updates the addon only
+- `skills/wow-forever/addon/CraftAdvisor/` — the addon itself
+- `skills/wow-forever/setup.cmd` — the full setup (settings, profile, addon)
+- your settings and data live in `%USERPROFILE%\wow-forever-ah\`, so updates never touch them
