@@ -61,6 +61,87 @@ function Find-CraftAdvisorFile([string]$WowPath) {
 
 . (Join-Path $PSScriptRoot 'lua.ps1')   # Read-LuaSavedVar (Lua SavedVariables parser, compiled C#)
 
+# ---------- prices of the TSM desktop app, read from disk ----------
+# The app refreshes <AddOns>\TradeSkillMaster_AppHelper\AppData.lua about every hour, also while the game is closed. It is the
+# data TSM itself answers from in game, for every item, so it replaces the TSM values the addon saved (docs\reference.md).
+# Returns @{ realm; time; regionTime; values (id -> field -> value) }, or @{ note } saying why it can't be used; $null = no file.
+function Read-TsmAppData([string]$WowPath, [string]$Realm, [string]$Faction) {
+    $p = if ($WowPath) { Join-Path $WowPath 'Interface\AddOns\TradeSkillMaster_AppHelper\AppData.lua' } else { $null }
+    if (-not $p -or -not (Test-Path $p)) { return $null }
+    try { $all = @([WfTsm]::Read($p)) } catch { return @{ note = "TSM app data not readable ($($_.Exception.GetBaseException().Message)) - using the TSM prices saved in game" } }
+    $local = @($all | Where-Object { $_.Tag -like 'AUCTIONDB_NON_COMMODITY_*' })
+    $names = @($local | ForEach-Object { $_.Realm } | Select-Object -Unique)
+    $side = switch -Regex ($Faction) { '^[Hh]' { 'Horde' } '^[Aa]' { 'Alliance' } default { '' } }
+    $pick = @(if ($Realm) { $names | Where-Object { $_ -eq $Realm } } elseif ($side) { $names | Where-Object { $_ -like "*-$side" } } else { $names })
+    if ($pick.Count -ne 1) {
+        return @{ note = "TSM app data has $(if ($names) { $names -join ', ' } else { 'no realm prices' })$(if ($Realm) { ", not $Realm" }) - set tsmRealm in settings.json to your realm; using the TSM prices saved in game" } }
+    $mine = @($local | Where-Object { $_.Realm -eq $pick[0] })
+    $market = @($mine | Where-Object { $_.Fields -contains 'marketValue' })
+    if (-not $market) { return @{ note = "TSM app data for $($pick[0]) has no market values - using the TSM prices saved in game" } }
+    $shared = @($all | Where-Object { $_.Tag -notlike 'AUCTIONDB_NON_COMMODITY_*' })
+    $sale = @($shared | Where-Object { $_.Fields -contains 'regionSalePercent' })
+    @{ realm = $pick[0]; time = $market[0].Time; regionTime = $(if ($sale) { $sale[0].Time } else { 0 })
+       values = [WfTsm]::Values([WfTsmTable[]]@($shared + $mine)) }
+}
+# Puts the TSM app prices on top of $Db['items'] for every item the addon saved or the last scan saw, and fills what the game had
+# not loaded yet (name, vendor price, quality, gear or not) from the client's item table. Nothing is written to disk.
+# Returns Read-TsmAppData's result plus .count (items priced), or $null without the app file.
+function Merge-WfPrices($Db, $Cfg) {
+    if (-not $Cfg) { return $null }
+    if (-not $Db['items']) { $Db['items'] = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase) }
+    $items = $Db['items']
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($k in $items.Keys) { [void]$ids.Add([string]$k) }
+    $scan = if ($Db['market']) { $Db['market']['latest'] } else { $null }
+    if ($scan -and $scan['items']) { foreach ($k in $scan['items'].Keys) { [void]$ids.Add([string]$k) } }
+    $tsm = Read-TsmAppData $Cfg.wowPath $Cfg.tsmRealm $Cfg.faction
+    $vals = if ($tsm) { $tsm.values } else { $null }
+    $static = @{}
+    $st = if ($Cfg.dataDir) { Get-CatalogState $Cfg.dataDir } else { $null }
+    $sp = if ($st -and $st.build) { Join-Path (Get-CatalogDir $Cfg.dataDir) "$($st.build)\db2\ItemSparse.csv" } else { $null }
+    if ($sp -and (Test-Path $sp)) {
+        # a layout without these columns only means that nothing is filled in
+        try { foreach ($r in [WfCsv]::Table($sp, [string[]]@('ID', 'Display_lang', 'SellPrice', 'OverallQualityID', 'InventoryType'))) { if ($ids.Contains($r[0])) { $static[$r[0]] = $r } } } catch { $static = @{} }
+    }
+    $n = 0
+    foreach ($id in $ids) {
+        $v = if ($vals -and $vals.ContainsKey($id)) { $vals[$id] } else { $null }
+        $s = $static[$id]
+        if (-not $v -and -not $s) { continue }
+        $e = $items[$id]
+        if (-not $e) { $e = New-Object Collections.Specialized.OrderedDictionary ([StringComparer]::OrdinalIgnoreCase); $items[$id] = $e }
+        if ($s) {
+            if (-not $e['name'] -and $s[1]) { $e['name'] = $s[1] }
+            if ($null -eq $e['vendorSell']) { $e['vendorSell'] = [double]$s[2] }
+            if ($null -eq $e['quality']) { $e['quality'] = [double]$s[3] }
+            # InventoryType: 0 = not worn, 18 bag, 19 tabard, 24 ammo, 27 quiver; the rest is armor or a weapon (class 4 stands for both)
+            if ($null -eq $e['class'] -and [int]$s[4] -notin 0, 18, 19, 24, 27) { $e['class'] = 4.0 }
+        }
+        if ($v -and $v.ContainsKey('marketValue')) {
+            $n++
+            $e['market'] = $v['marketValue']
+            # same order as the addon: lowest buyout, else recent, else market value
+            $e['ah'] = if ($v.ContainsKey('minBuyout')) { $v['minBuyout'] } elseif ($v.ContainsKey('marketValueRecent')) { $v['marketValueRecent'] } else { $v['marketValue'] }
+            if ($v.ContainsKey('historical')) { $e['hist'] = $v['historical'] }
+        }
+        # region sales are stored x1000
+        if ($v -and $v.ContainsKey('regionSalePercent')) {
+            $e['saleRate'] = $v['regionSalePercent'] / 1000
+            if ($v.ContainsKey('regionSale')) { $e['saleAvg'] = $v['regionSale'] }   # average price really paid
+            $e['soldDay'] = if ($v.ContainsKey('regionSoldPerDay')) { $v['regionSoldPerDay'] / 1000 } else { 0.0 }
+        }
+    }
+    if ($tsm) { $tsm.count = $n }
+    $tsm
+}
+# one line for the report headers: which TSM prices are used and how old they are
+function Get-TsmLine($Tsm, $SavedAt) {
+    if ($Tsm -and $Tsm.values) {
+        $h = ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $Tsm.time) / 3600
+        "TSM app data $($Tsm.realm), $(LocalT $Tsm.time) ($('{0:0.#}' -f $h) h old$(if ($h -gt 24) { ' - STALE: start the TSM desktop app' }))"
+    } else { "TSM saved in game $(if ($SavedAt) { LocalT $SavedAt } else { 'never' })$(if ($Tsm -and $Tsm.note) { " (NOTE: $($Tsm.note))" })" }
+}
+
 # ---------- archive of in-game market scans ----------
 # The addon keeps only its last few scans (market.latest + market.older). Every scan found there is
 # written once into <dataDir>\game-scans\:
@@ -224,7 +305,8 @@ function Get-AddonVersion([string]$WowPath, [string]$Name) {   # "## Version:" o
     $dir = Join-Path $WowPath "Interface\AddOns\$Name"; $toc = Join-Path $dir "$Name.toc"
     if (-not (Test-Path $dir)) { return $null }
     if (-not (Test-Path $toc)) { return '?' }
-    foreach ($l in [IO.File]::ReadLines($toc)) { if ($l -match '^##\s*Version:\s*(.+?)\s*$') { return $Matches[1] } }
+    foreach ($l in [IO.File]::ReadAllLines($toc)) {   # not ReadLines: returning out of it leaves the file open
+        if ($l -match '^##\s*Version:\s*(.+?)\s*$') { return $Matches[1] } }
     '?' }
 # one entry per addon in $WfAddonCompat: installed version, tested version
 function Get-AddonCompat([string]$WowPath) {

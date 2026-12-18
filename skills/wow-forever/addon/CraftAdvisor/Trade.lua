@@ -574,6 +574,18 @@ local function Ladder(s)
     return out
 end
 
+-- units listed below the market value, the ones a snipe would buy included. The ladder has only the 8 cheapest
+-- prices: when all of them are below market, the units beyond it count as below market too
+local function BelowMarket(it, ladder, market)
+    local below, all, last = 0, 0, 0
+    for _, t in ipairs(ladder) do
+        all, last = all + t[2], t[1]
+        if t[1] < market then below = below + t[2] end
+    end
+    if last < market and (it.q or 0) > all then below = below + it.q - all end
+    return below
+end
+
 function ns.FindDeals(quiet)
     local m = CraftAdvisorDB.market
     local scan = m and m.latest
@@ -588,12 +600,13 @@ function ns.FindDeals(quiet)
         local name, _, quality, _, _, _, _, _, _, _, sellPrice, classID = GetItemInfo(id)
         if name then
             local value = ns.ValueOf(id)
+            local real = ns.ResaleValue(id, value)
             local de = canDE and (classID == 2 or classID == 4) and quality and quality >= 2 and quality <= 4 and Tsm("Destroy", id)
             -- profit per unit of each use at price p (nil = not a deal for that use)
             local uses = {
                 vendor = sellPrice and sellPrice > 0 and function(p) return sellPrice - p end,
                 de = de and function(p) return de * (1 - AH_CUT) - p end,
-                snipe = value and SellsWell(id) and function(p) return p <= value * snipePct and value * (1 - AH_CUT) - p end,
+                snipe = value and SellsWell(id) and function(p) return p <= real * snipePct and real * (1 - AH_CUT) - p end,
             }
             -- each use on its own: every cheap tier that pays for that use, then the best use that clears its threshold
             local best
@@ -602,7 +615,8 @@ function ns.FindDeals(quiet)
                     local a = { use = use, qty = 0, profit = 0, max = 0, cost = 0 }
                     -- a resale buy takes no more than about a day of region sales: the rest would sit unsold
                     local cap = use == "snipe" and math.max(1, math.floor(select(2, SellsWell(id)) or 1)) or nil
-                    for _, t in ipairs(Ladder(it.ladder)) do
+                    local ladder = Ladder(it.ladder)
+                    for _, t in ipairs(ladder) do
                         local p, qty = t[1], t[2]
                         if maxUnit > 0 and p > maxUnit then break end
                         if cap then if a.qty >= cap then break end; qty = math.min(qty, cap - a.qty) end
@@ -611,6 +625,9 @@ function ns.FindDeals(quiet)
                         a.qty, a.profit, a.max, a.cost = a.qty + qty, a.profit + pu * qty, p, a.cost + p * qty
                     end
                     local enough = use == "vendor" and a.profit >= vendorMin or (a.profit >= minProfit and a.profit >= a.cost * minRoi)
+                    -- posted at market (never undercut), it sells only after everything that stays listed below market:
+                    -- more than a day of sales there = not a snipe
+                    if cap and a.qty > 0 and BelowMarket(it, ladder, value) > cap then enough = false end
                     if a.qty > 0 and enough and (not best or a.profit > best.profit) then best = a end
                 end
             end

@@ -176,7 +176,19 @@ ns.FindDeals(true)
 local dust, silk
 for _, s in ipairs(q.steps) do if s.id == 10940 then dust = s end; if s.id == 4306 then silk = s end end
 check("a slow seller (3% sale rate) is not sniped", not dust)
-check("snipe capped at a day of sales (100 of 150 cheap)", silk and silk.qty == 100, silk and silk.qty)
+check("more than a day of sales below market (150, 100 a day): not a snipe", not silk, silk and silk.qty)
+local function Silk(ladder, qty)
+    CraftAdvisorDB.market.latest.items[4306] = { ladder = ladder, q = qty, n = 20, med = 2100 }
+    ns.FindDeals(true)
+    for _, s in ipairs(q.steps) do if s.id == 4306 and s.src == "snipe" then return s end end
+end
+check("cheap ones under a wall still below market: not a snipe", not Silk("900:30,1900:90,2100:5", 125))
+check("the 8 cheapest prices are all below market: the rest counts too", not Silk("900:30,1900:10", 300))
+check("few left below market: sniped", (Silk("900:30,1900:60,2100:5", 95) or {}).qty == 30)
+tsm.DBRegionSaleAvg = { [4306] = 1000 }
+check("market 20s but buyers pay 10s: 9s is not a snipe", not Silk("900:30,2100:200", 230))
+check("... 5s is, with the profit at the price really paid", math.abs(((Silk("500:30,2100:200", 230) or {}).profit or 0) - 30 * 450) < 1)
+tsm.DBRegionSaleAvg = nil
 check("sales data saved for the plan", ns.SalesOf(4306) == 0.5 and select(2, ns.SalesOf(4306)) == 100)
 
 io.write("gear buyout (one press, confirmed by the money leaving)\n")

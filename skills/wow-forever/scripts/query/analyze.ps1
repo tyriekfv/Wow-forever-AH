@@ -24,7 +24,7 @@ $ErrorActionPreference = 'Stop'   # a failed read must stop the report, not prin
 # The code lives in query\analyze\ as functions; these files run nothing by themselves. All data travels in ONE object, the context
 # $ctx (a hashtable): every function that needs data gets it as its first parameter and reads nothing else from outside
 # (tests\run-tests.ps1 checks that). Each field is written by exactly one function:
-#   Get-AnalyzeData (data.ps1)   db, items, mItems (prices in use), gameItems, mk, mSrc, own, cfg, ahData, scanDir, histT, apiT, apiInfo,
+#   Get-AnalyzeData (data.ps1)   db, items, mItems (prices in use), gameItems, mk, mSrc, own, cfg, tsm, ahData, scanDir, histT, apiT, apiInfo,
 #                                liveTs, liveT, liveNone, warnings, idx (cache)
 #   Add-Costs       (costs.ps1)  owned, makers, and the caches costSrc, thin, ladders
 #   Add-Catalog     (skillup.ps1) cat (Read-Catalog), catWant, faction

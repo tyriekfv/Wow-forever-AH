@@ -9,7 +9,7 @@ Scripts: `$q = "<skill>\scripts\query"`; `$d = "<skill>\scripts\data"`.
 
 | Need | Source |
 |---|---|
-| Prices (market, historical, min buyout, disenchant value) | **TSM** in game, saved by CraftAdvisor on every Save + Reload: `items[id].market / hist / ah / de / vendorBuy` (reference.md) |
+| Prices (market, historical, min buyout, disenchant value) | **TSM desktop app file**, read from disk by the scripts (fresh about every hour, no game needed; reference.md "TSM app data"). Disenchant value and vendor-buy prices, and everything without that file: TSM in game, saved by CraftAdvisor on every Save + Reload |
 | Depth, every listing's price tier, sellers | in-game **"Scan market"** (CraftAdvisor window or the trade panel at the AH) |
 | Cloud AH data (`sync.ps1`) | **off** (settings `cloud.repo` is empty). Don't run or suggest sync; history only builds up from the user's own scans |
 | Recipes, skill, bags, bank, gold | **CraftAdvisor "Scan professions"** (only in game) |
@@ -17,7 +17,7 @@ Scripts: `$q = "<skill>\scripts\query"`; `$d = "<skill>\scripts\data"`.
 | A price "right now" | in-game "Scan market" (optional) |
 | Live prices of the user's own crafts/reagents right before crafting or posting | in-game **"Refresh my items"** + Reload (optional; `src=live` in analyze, see reference.md) |
 
-- **Fresh prices need the user in game:** a TSM scan and CraftAdvisor "Scan market" at the AH, then Save + Reload. Say how old `pricesUpdated` and the last market scan are before trusting them.
+- **Prices and sale rates are fresh by themselves** while the TSM desktop app runs (header: `TSM app data <realm>, N h old`). **What is listed right now still needs the user in game:** CraftAdvisor "Scan market" at the AH, then Save + Reload. Say how old both are before trusting them.
 - Do ask for "Scan professions" (CraftAdvisor window: minimap icon or `/ca`; or `/ca update`) when recipes or inventory are stale, or a character was never scanned. Open the bank first if it changed.
 
 ## "What to craft": one command
@@ -89,6 +89,7 @@ What fills the queue:
 - **in game, without Claude:** "Find deals" (runs by itself after every Scan market): snipes (at or below `snipePct`% of the TSM market value, resold at market), disenchant buys (gear below its TSM disenchant value; only if the character knows Disenchant), below-vendor buys. "Check my auctions": cheaper listings below market are bought out when feasible; own auctions more than 5% above market are cancelled and reposted at market. "Post resale items" queues what was bought to resell, plus enchanting mats.
 - **from Claude: a plan that can be completed in full.**
   1. `& "$q\plan.ps1" -Draft [-Reserve 10g]` reads the user's gold, bags, TSM prices and the last scan and decides every bag item: **post at market** when market x 0.95 x qty minus the deposit beats the merchant; else **sell to the merchant** (a `vendor` step; never gear); grey junk is left to the merchant button; soulbound items and settings `keepItems` are skipped. Then the buyouts below market of the posted items, **best gain per gold first, while the budget lasts**. It writes a draft JSON and prints a table (item, qty, value, decision). Snipes / disenchant / below-vendor buys from the scan come from "Find deals" in game, ranked the same way.
+  **What counts as a snipe (2.8.0, in game since addon 1.9.1):** profit is counted at min(market, TSM region sale average), because joke listings inflate the market value of cheap items; and everything listed below market, bought units included, must fit in about a day of sales. We never undercut, so cheaper listings left behind would sell first. The draft prints how many it rejected for that (`look cheap but ...`).
   **Sales count (2.7.0):** TSM region sale rate and sold per day (`items.saleRate` / `soldDay`) decide what is bought to resell: snipes and buyouts only for items with sale rate >= `minSaleRate` (10%) and >= `minSoldDay` (1) sold a day, and never more than about a day of sales; no TSM sales data = no resale buy. Posting expects deposit / sale rate in deposits (relists), so slow sellers go to the merchant when that pays more. Disenchant and merchant buys don't depend on sales. The draft also checks the whole scan for snipes, disenchant buys and merchant buys and prints CHECKED IN THE MARKET SCAN (what was looked at, found, taken): quote it to the user in a line or two.
   2. Write the draft as it is (step 3). Don't ask the user to review it. Only edit it when you know better (an item the user said to keep: add it to `keepItems` in settings.json).
   3. `& "$q\plan.ps1" -Steps <file.json> -Note "<one line>" [-Reserve 10g]`. It **refuses a plan whose buys (at max) plus estimated deposits exceed the character's gold minus the reserve**, so a written plan can always be completed. The plan's budget is the gold minus the reserve; in game, the money the plan's remaining buys need is reserved from deals and buyouts.

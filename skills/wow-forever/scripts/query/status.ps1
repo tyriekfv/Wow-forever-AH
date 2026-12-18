@@ -36,6 +36,12 @@ if ($wowOk) {
     }
 }
 
+# ---- TSM desktop app prices
+$tsm = if ($wowOk) { Read-TsmAppData $cfg.wowPath $cfg.tsmRealm $cfg.faction } else { $null }
+if ($tsm -and $tsm.values) { $h = AgoHours $tsm.time
+    Line 'TSM app prices' ($h -le 24) "$($tsm.realm), $(Ago $tsm.time), $($tsm.values.Count) items$(if ($h -gt 24) { ' - start the TSM desktop app' })" }
+elseif ($tsm) { Line 'TSM app prices' $false $tsm.note }
+
 # ---- recipe catalog (data\catalog.ps1): rebuilt here only when the game build changed
 $inst = if ($wowOk) { Get-InstalledBuild $cfg.wowPath } else { $null }
 $cst = Get-CatalogState $cfg.dataDir

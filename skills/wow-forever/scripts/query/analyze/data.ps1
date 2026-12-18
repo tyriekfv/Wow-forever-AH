@@ -20,7 +20,7 @@ function Get-AnalyzeData([string]$File, [string]$AhSettings) {
     if ($db -isnot [Collections.IDictionary]) { throw "No CraftAdvisorDB table in $File - /reload in game so the addon saves its data." }
 
     $ctx = @{ db = $db; warnings = @(); idx = $null   # idx = items.json (static item index), loaded on first need
-        cfg = $null; ahData = $null; scanDir = $null; histT = 0; apiT = $null; apiInfo = $null
+        cfg = $null; tsm = $null; ahData = $null; scanDir = $null; histT = 0; apiT = $null; apiInfo = $null
         liveTs = @{}; liveT = 0; liveNone = 0 }
     $ctx.items = if ($db['items']) { $db['items'] } else { @{} }
     $ctx.mk = if ($db['market']) { $db['market']['latest'] } else { $null }
@@ -31,6 +31,7 @@ function Get-AnalyzeData([string]$File, [string]$AhSettings) {
     # Battle.net API snapshot (cloud, data\sync.ps1): used instead of the in-game scan when newer
     if (Test-Path $AhSettings) {
         $ctx.cfg = Get-WfSettings $AhSettings
+        $ctx.tsm = Merge-WfPrices $db $ctx.cfg; if ($db['items']) { $ctx.items = $db['items'] }
         $ctx.ahData = $ctx.cfg.dataDir; $ctx.scanDir = Get-GameScanDir $ctx.ahData
         # the addon holds only its last few scans: copy new ones into the archive before anything else
         try { $null = Save-GameScans $db $ctx.cfg } catch { $ctx.warnings += "WARNING: game scan archive failed: $($_.Exception.Message)" }
@@ -105,7 +106,8 @@ function Write-SourceHeader($ctx, [string]$ScriptsDir, [string]$AhSettings) {   
         "STALE DATA: that snapshot is over 2 h old (a new one appears every hour) - run with -Refresh; if it stays old, the data source is not delivering (scripts\query\status.ps1 says why)" }
     if ($mk -and $ctx.mSrc -eq 'API') { "  (in-game market scan $(LocalT $mk['time']) is older, so not used for prices)" }
     if ($ctx.liveTs.Count) { "LIVE PRICES: in-game 'Refresh my items' $(LocalT $ctx.liveT), $(Age $ctx.liveT): $($ctx.liveTs.Count) item(s) newer than the snapshot use it ($($ctx.liveNone) not on the AH then)  [src=live]" }
-    "FALLBACK for items missing from that snapshot: TSM/Auctionator prices from $(LocalT $db['pricesUpdated']), $(Age $db['pricesUpdated'])  [src=Auct, may be stale]"
+    "FALLBACK for items missing from that snapshot: $(if ($ctx.tsm -and $ctx.tsm.values) { Get-TsmLine $ctx.tsm } else { "TSM/Auctionator prices from $(LocalT $db['pricesUpdated']), $(Age $db['pricesUpdated'])" })  [src=Auct, may be stale]"
+    if ($ctx.tsm -and $ctx.tsm.note) { "NOTE: $($ctx.tsm.note)" }
     "Vendor-buy prices for reagents: TSM/Auctionator vendor prices  [src=vendor]"
     $invT = (@($db['chars'].Values | ForEach-Object { $_['bagsScanned'] } | Where-Object { $_ }) | Measure-Object -Maximum).Maximum
     "Recipes/inventory: " + $(if ($invT) { "CraftAdvisor scan $(LocalT $invT), $(Age $invT)" } else { 'none yet - in game: Scan professions + Reload' })

@@ -1,6 +1,6 @@
 # lua.ps1 - compiled C# helpers: Read-LuaSavedVar (SavedVariables parser), [WfLua]::ParseLines (one-entry-per-line Lua data,
-# QuestieDB), [WfCsv]::Rows (history CSV reader) and [WfCsv]::Table (quoted CSV, the wago.tools DB2 exports).
-# Dot-sourced by common.ps1. ASCII only. Both classes are in one Add-Type, so the compiler starts once per process.
+# QuestieDB), [WfTsm]::Read (the TSM desktop app's price file), [WfCsv]::Rows (history CSV reader) and [WfCsv]::Table (quoted CSV, the wago.tools DB2 exports).
+# Dot-sourced by common.ps1. ASCII only. All classes are in one Add-Type, so the compiler starts once per process.
 
 # ---------- Lua SavedVariables parser (compiled C#; ~100x faster than a char-by-char PowerShell loop) ----------
 # Tables become case-insensitive OrderedDictionary (like [ordered]@{}) with string keys; array parts get
@@ -92,6 +92,63 @@ public static class WfLua {
                 t[arr.ToString(CultureInfo.InvariantCulture)] = Val(s, ref i); arr++;
             }
         }
+    }
+}
+// Price tables the TSM desktop app writes for its addon (TradeSkillMaster_AppHelper\AppData.lua), one per line:
+//   select(2, ...).LoadData("AUCTIONDB_<table>","<realm or region>",[[return {downloadTime=N,fields={"itemString",...},data={{id,v,v},...}}]])
+// Values are base-32 numbers. Columns are found by name; items with bonus ids ("i:1::i2") are left out (scans use plain ids).
+public class WfTsmTable {
+    public string Tag, Realm; public long Time; public string[] Fields;
+    public System.Collections.Generic.Dictionary<string, double[]> Rows = new System.Collections.Generic.Dictionary<string, double[]>();
+}
+public static class WfTsm {
+    static readonly System.Text.RegularExpressions.Regex Head = new System.Text.RegularExpressions.Regex(
+        "LoadData\\(\"(AUCTIONDB_\\w+)\",\"([^\"]+)\",\\[\\[return \\{downloadTime=(\\d+),fields=\\{([^}]*)\\},data=\\{");
+    static double Num(string s, int a, int b) {
+        if (a >= b) throw new FormatException("empty value in the TSM data");
+        double v = 0;
+        for (int i = a; i < b; i++) { char c = s[i];
+            int d = c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'V' ? c - 'A' + 10 : -1;
+            if (d < 0) throw new FormatException("bad value '" + s.Substring(a, b - a) + "' in the TSM data");
+            v = v * 32 + d; }
+        return v;
+    }
+    public static System.Collections.Generic.List<WfTsmTable> Read(string path) {
+        var res = new System.Collections.Generic.List<WfTsmTable>();
+        foreach (var s in System.IO.File.ReadAllLines(path)) {
+            var m = Head.Match(s); if (!m.Success) continue;
+            var t = new WfTsmTable { Tag = m.Groups[1].Value, Realm = m.Groups[2].Value, Time = long.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture) };
+            var f = m.Groups[4].Value.Replace("\"", "").Split(',');
+            if (f[0] != "itemString") throw new FormatException(t.Tag + ": the first field is not itemString");
+            t.Fields = new string[f.Length - 1]; Array.Copy(f, 1, t.Fields, 0, t.Fields.Length);
+            int i = m.Index + m.Length;
+            while (i < s.Length && s[i] != '}') {
+                if (s[i] == ',') { i++; continue; }
+                int e = s.IndexOf('}', i); if (s[i] != '{' || e < 0) throw new FormatException(t.Tag + ": unexpected row format");
+                int c = s.IndexOf(',', i); if (c < 0 || c > e) throw new FormatException(t.Tag + ": a row without values");
+                if (char.IsDigit(s[i + 1])) {
+                    var v = new double[t.Fields.Length]; int a = c + 1;
+                    for (int k = 0; k < v.Length; k++) {
+                        int b = k == v.Length - 1 ? e : s.IndexOf(',', a);
+                        if (b < 0 || b > e) throw new FormatException(t.Tag + ": a row with too few values");
+                        v[k] = Num(s, a, b); a = b + 1; }
+                    t.Rows[s.Substring(i + 1, c - i - 1)] = v;
+                }
+                i = e + 1;
+            }
+            res.Add(t);
+        }
+        return res;
+    }
+    // id -> field -> value (zeros left out: TSM treats 0 as "no value"), from the given tables
+    public static System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, double>> Values(System.Collections.Generic.IEnumerable<WfTsmTable> tables) {
+        var res = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, double>>();
+        foreach (var t in tables) foreach (var r in t.Rows) {
+            System.Collections.Generic.Dictionary<string, double> d;
+            if (!res.TryGetValue(r.Key, out d)) { d = new System.Collections.Generic.Dictionary<string, double>(); res[r.Key] = d; }
+            for (int k = 0; k < t.Fields.Length; k++) if (r.Value[k] > 0) d[t.Fields[k]] = r.Value[k];
+        }
+        return res;
     }
 }
 // Fast reader for the history CSVs ("time,item,..." lines grouped by snapshot time): a PowerShell loop over

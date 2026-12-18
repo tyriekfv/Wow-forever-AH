@@ -50,9 +50,9 @@ $label = @{ 'tag:snipe' = 'snipe buys'; 'tag:de' = 'disenchant buys'; 'tag:vendo
 "BY KIND (last $Days days):"
 $recent = @($log | Where-Object { $_['t'] -ge $since })
 $recent | Group-Object { if ($_['tag']) { "tag:$($_['tag'])" } else { "ctx:$($_['ctx'])" } } | ForEach-Object {
-    $inc = ($_.Group | Where-Object { $_['d'] -gt 0 } | Measure-Object { $_['d'] } -Sum).Sum
-    $out = ($_.Group | Where-Object { $_['d'] -lt 0 } | Measure-Object { -$_['d'] } -Sum).Sum
-    [pscustomobject]@{ kind = $(if ($label[$_.Name]) { $label[$_.Name] } else { $_.Name }); earned = Fmt $inc; spent = Fmt $out; changes = $_.Count; s = $out }
+    $inc = ($_.Group | ForEach-Object { $_['d'] } | Where-Object { $_ -gt 0 } | Measure-Object -Sum).Sum   # no script block for Measure-Object: PowerShell 5.1 ignores it
+    $out = ($_.Group | ForEach-Object { -$_['d'] } | Where-Object { $_ -gt 0 } | Measure-Object -Sum).Sum
+    [pscustomobject]@{ kind = $(if ($label[$_.Name]) { $label[$_.Name] } else { $_.Name }); earned = $(if ($inc) { Fmt $inc } else { '-' }); spent = $(if ($out) { Fmt $out } else { '-' }); changes = $_.Count; s = $out }
 } | Sort-Object s -Descending | Select-Object kind, earned, spent, changes | Out-Rows
 
 # what the trade queue holds: items bought through it that are not sold yet, and the steps waiting

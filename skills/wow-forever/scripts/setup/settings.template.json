@@ -9,6 +9,9 @@
   "_faction": "H or A (optional): analyze -Learn then skips recipe vendors of the other faction.",
   "faction": "",
 
+  "_tsmRealm": "Realm of the TSM desktop app prices, as the app names it (Normal-Alliance). Empty = the only one there is, or the one of your faction.",
+  "tsmRealm": "",
+
   "_cloud": "Optional hourly AH data published by a collector repo (github.com/<repo>, release <tag>); scripts\\data\\sync.ps1 downloads it. Empty repo = off: prices come from TSM and the in-game scans.",
   "cloud": { "repo": "", "tag": "ah-latest", "house": 113, "region": "eu" },
 

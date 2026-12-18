@@ -1,0 +1,113 @@
+# Part 'plan' of run-tests.ps1 (dot-sourced by it): the trade plan, and the gold report.
+# ------------------------------------------------------------------ plan.ps1 / gold.ps1 (trade queue)
+Write-Host 'plan.ps1 and gold.ps1'
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $day = (Get-Date).ToString('yyyy-MM-dd')
+$gl = Join-Path $tmp 'trade.lua'
+# a character with 102g67s; bags: 18 Light Leather (market 1g), 20 Silk (market 20s), 5 Linen (vendor pays as much as the AH)
+# last scan: Light Leather 10 at 65s below market; Silk 500 at 19s (too many to buy out); Linen ignored
+# + 100 Wool (market 60s; 205 at 48s below market: pays, but less per gold than the leather, and both don't fit),
+#   a soulbound Hearthstone, Copper Ore in keepItems, a grey Ruined Pelt (the merchant button sells it)
+@"
+CraftAdvisorDB = {
+  ["pricesUpdated"] = $now,
+  ["chars"] = { ["Tester-"] = { ["money"] = 1026750, ["bagsScanned"] = $now, ["bags"] = { [2318] = 18, [4306] = 20, [2589] = 5, [2592] = 100, [6948] = 1, [2770] = 4, [4865] = 3 }, ["bound"] = { [6948] = true }, ["canDE"] = true } },
+  ["items"] = {
+[2318] = { ["name"] = "Light Leather", ["market"] = 10000, ["vendorSell"] = 15, ["saleRate"] = 0.4, ["soldDay"] = 50 },
+[4306] = { ["name"] = "Silk Cloth", ["market"] = 2000, ["vendorSell"] = 150, ["saleRate"] = 0.5, ["soldDay"] = 100 },
+[2589] = { ["name"] = "Linen Cloth", ["market"] = 12, ["vendorSell"] = 13, ["quality"] = 1, ["class"] = 7 },
+[2592] = { ["name"] = "Wool Cloth", ["market"] = 6000, ["vendorSell"] = 10, ["quality"] = 1, ["class"] = 7, ["saleRate"] = 0.3, ["soldDay"] = 500 },
+[6948] = { ["name"] = "Hearthstone", ["quality"] = 1 },
+[2770] = { ["name"] = "Copper Ore", ["market"] = 500, ["vendorSell"] = 5 },
+[4865] = { ["name"] = "Ruined Pelt", ["vendorSell"] = 5, ["quality"] = 0, ["class"] = 15 },
+[3575] = { ["name"] = "Iron Bar", ["market"] = 5000, ["vendorSell"] = 50, ["quality"] = 1, ["class"] = 7, ["saleRate"] = 0.4, ["soldDay"] = 20 },
+[9999] = { ["name"] = "Green Sword", ["market"] = 12000, ["de"] = 15000, ["vendorSell"] = 500, ["quality"] = 2, ["class"] = 2 },
+[2996] = { ["name"] = "Bolt of Linen Cloth", ["vendorSell"] = 40, ["quality"] = 1, ["class"] = 7 },
+[2447] = { ["name"] = "Peacebloom", ["market"] = 100, ["vendorSell"] = 1, ["quality"] = 1, ["class"] = 7 },
+  },
+  ["market"] = { ["latest"] = { ["time"] = $now, ["items"] = {
+[2318] = { ["ladder"] = "6500:10,12000:30" },
+[4306] = { ["ladder"] = "1900:500,2100:40" },
+[2592] = { ["ladder"] = "4800:205,6500:50" },
+[3575] = { ["ladder"] = "2000:10,5200:30" },
+[9999] = { ["ladder"] = "9000:1,20000:2" },
+[2996] = { ["ladder"] = "10:20,60:5" },
+[2447] = { ["ladder"] = "90:20" },
+  } } },
+  ["gold"] = {
+["log"] = {
+  { ["t"] = $($now - 300), ["char"] = "Tester-", ["d"] = -98100, ["bal"] = 901900, ["ctx"] = "ah", ["tag"] = "plan", ["id"] = 2318 },
+  { ["t"] = $($now - 200), ["char"] = "Tester-", ["d"] = -150, ["bal"] = 901750, ["ctx"] = "ah", ["tag"] = "deposit", ["id"] = 2318 },
+  { ["t"] = $($now - 100), ["char"] = "Tester-", ["d"] = 125000, ["bal"] = 1026750, ["ctx"] = "mail" },
+},
+["days"] = { ["Tester-|$day"] = { ["inc"] = 125000, ["out"] = 98250 } },
+  },
+  ["queue"] = {
+["steps"] = { { ["a"] = "post", ["id"] = 2318, ["qty"] = 18, ["src"] = "resell" } },
+["resell"] = { [2318] = 18 },
+["cost"] = { [2318] = { ["qty"] = 18, ["paid"] = 98100 } },
+  },
+}
+"@ | Set-Content $gl -Encoding ASCII
+
+$addonDir = Join-Path $tmp 'addon'; New-Item -ItemType Directory -Force -Path $addonDir | Out-Null
+# own settings in every call: without them plan.ps1 would read the settings and TSM prices of this PC
+$ks = Join-Path $tmp 'keep-settings.json'
+'{ "wowPath": "", "dataDir": "", "keepItems": [ 2770 ] }' | Set-Content $ks -Encoding ASCII
+$pj = Join-Path $tmp 'plan.json'
+'[ { "a": "buy", "id": 2318, "qty": 20, "max": "60s", "use": "resell", "value": "1g", "why": "Leather is \"cheap\"" },
+   { "a": "post", "id": 4306, "qty": 20, "price": 2100, "floor": "15s", "clear": false }, { "a": "cancel", "id": 4306 } ]' | Set-Content $pj -Encoding ASCII
+$out = Run 'query\plan.ps1' @('-Steps', $pj, '-Note', 'test', '-File', $gl, '-Settings', $ks, '-AddonDir', $addonDir)
+CheckMatch 'plan: summary with spend, deposits and gold' $out 'PLAN: 3 step\(s\) written .*buy 1, post 1, cancel 1, vendor 0\); buys spend at most 12g00s \+ deposits about 9s90c, of 102g67s gold \(Tester-\)'
+if (-not (Test-Path (Join-Path $addonDir 'Plan.lua'))) { Write-Host ($out -join "`n") }
+$plan = Get-Content (Join-Path $addonDir 'Plan.lua') -Raw
+CheckMatch 'plan: budget = gold' $plan 'budget = 1026750,'
+CheckMatch 'plan: buy step with money in copper' $plan '\{ a = "buy", id = 2318, qty = 20, max = 6000, use = "resell", value = 10000, why = "Leather is \\"cheap\\"" \}'
+CheckMatch 'plan: post step, buyouts switched off' $plan '\{ a = "post", id = 4306, qty = 20, price = 2100, floor = 1500, clear = false \}'
+'[ { "a": "buy", "id": 2318, "qty": 5 } ]' | Set-Content $pj -Encoding ASCII
+$out = Run 'query\plan.ps1' @('-Steps', $pj, '-File', $gl, '-Settings', $ks, '-AddonDir', $addonDir)
+CheckMatch 'plan: a buy without max is refused' $out "ERROR: step 1: max '' is not a price"
+'[ { "a": "buy", "id": 2318, "qty": 200, "max": "60s", "use": "keep" } ]' | Set-Content $pj -Encoding ASCII
+$out = Run 'query\plan.ps1' @('-Steps', $pj, '-File', $gl, '-Settings', $ks, '-AddonDir', $addonDir)
+CheckMatch 'plan: more than the gold is refused' $out 'ERROR: the plan needs up to 120g00s .*but Tester- has 102g67s\. Make it smaller'
+'[ { "a": "buy", "id": 2318, "qty": 100, "max": "60s", "use": "keep" } ]' | Set-Content $pj -Encoding ASCII
+$out = Run 'query\plan.ps1' @('-Steps', $pj, '-File', $gl, '-Settings', $ks, '-AddonDir', $addonDir, '-Reserve', '50g')
+CheckMatch 'plan: the reserve counts' $out 'ERROR: the plan needs up to 60g00s .* minus reserve 50g00s'
+CheckMatch 'plan: refused plans did not overwrite the file' (Get-Content (Join-Path $addonDir 'Plan.lua') -Raw) 'id = 2318, qty = 20'
+$out = Run 'query\plan.ps1' @('-Clear', '-AddonDir', $addonDir)
+CheckMatch 'plan: -Clear' (Get-Content (Join-Path $addonDir 'Plan.lua') -Raw) 'CraftAdvisorPlan = nil'
+
+$dj = Join-Path $tmp 'draft.json'
+$out = Run 'query\plan.ps1' @('-Draft', '-File', $gl, '-Out', $dj, '-Settings', $ks)
+CheckMatch 'draft: budget from gold' $out 'DRAFT for Tester-: gold 102g67s, reserve 0c, budget 102g67s'
+CheckMatch 'draft: leather below market is bought out' $out 'Light Leather\s+18\s+18g00s\s+buy out 10 below market for 6g50s .*then post all at market'
+CheckMatch 'draft: best gain per gold first: wool buyout no longer fits' $out 'Wool Cloth\s+100\s+60g00s\s+post at market \(205 below market: buyout 98g40s does not fit the budget\)'
+CheckMatch 'draft: 500 silk below market is more than a day of sales: post at market' $out 'Silk Cloth\s+20\s+4g00s\s+post at market \(500 below market: not bought out, more than a day of sales \(50% sell, 100/day\)\)'
+CheckMatch 'draft: slow sellers are never sniped' $out '1 found; 2 item\(s\) never sniped because they sell slowly or TSM has no sales data'
+CheckMatch 'draft: bag rows show the sales' $out 'Light Leather.*\[40% sell, 50/day\]'
+CheckMatch 'draft: merchant pays more: sell to merchant' $out 'Linen Cloth\s+5\s+65c\s+sell to merchant'
+CheckMatch 'draft: soulbound skipped' $out 'Hearthstone\s+1\s+-\s+soulbound: skipped'
+CheckMatch 'draft: keepItems kept' $out 'Copper Ore\s+4\s+-\s+keep \(keepItems\)'
+CheckMatch 'draft: junk left to the merchant button' $out 'Ruined Pelt\s+3\s+15c\s+junk'
+$dr = Get-Content $dj -Raw | ConvertFrom-Json; $dr = @($dr)   # two steps: PowerShell 5.1 nests the array inside @()
+CheckMatch 'draft: checked the whole scan' $out '7 item\(s\) in the scan, 6 with a TSM market value'
+CheckMatch 'draft: snipes checked' $out 'snipes \(at or below 70% of market, resold at market\): 1 found'
+CheckMatch 'draft: nothing hidden under a wall of listings here' $out '; 0 look cheap but more than a day of sales is listed below market'
+CheckMatch 'draft: disenchant checked' $out 'disenchant buys \(green-epic gear below its TSM disenchant value\): 1 found of 1 gear'
+CheckMatch 'draft: merchant buys checked' $out 'merchant buys \(listed below what a merchant pays\): 1 found'
+CheckMatch 'draft: deals taken' $out 'taken: 3 deal\(s\), spend 2g92s, profit about 3g32s'
+CheckMatch 'draft: deal row' $out 'Iron Bar\s+10\s+2g00s\s+2g73s\s+snipe'
+Check 'draft: steps (posts with buyouts, deals, then merchant)' (($dr | ForEach-Object { "$($_.a):$($_.id)" }) -join ',') 'post:2592,buy:2318,post:2318,post:4306,buy:2996,buy:3575,buy:9999,vendor:2589'
+Check 'draft: buyout max is the dearest tier below market' "$($dr[1].qty) $($dr[1].max) $($dr[1].value)" '10 6500 10000'
+Check 'draft: posts at market, never undercut' "$($dr[0].price) $($dr[2].price) $($dr[3].price)" '6000 10000 2000'
+$out = Run 'query\plan.ps1' @('-Steps', $dj, '-File', $gl, '-Settings', $ks, '-AddonDir', $addonDir)
+CheckMatch 'draft: the draft is a valid plan' $out 'PLAN: 8 step\(s\) written .*buy 4, post 3, cancel 0, vendor 1\)'
+CheckMatch 'plan: vendor step written' (Get-Content (Join-Path $addonDir 'Plan.lua') -Raw) '\{ a = "vendor", id = 2589, qty = 5, why = "merchant pays 65c" \}'
+
+$out = Run 'query\gold.ps1' @('-File', $gl, '-Days', '7')
+CheckMatch 'gold: balance now' $out 'GOLD now: 102g67s \(Tester-'
+CheckMatch 'gold: day totals' $out "$day\s+Tester-\s+12g50s\s+9g82s\s+2g67s"
+CheckMatch 'gold: plan buys by kind' $out 'plan buys\s+-\s+9g81s\s+1'
+CheckMatch 'gold: sales by mail' $out 'mail \(AH sales, other mail\)\s+12g50s'
+CheckMatch 'gold: bought and not sold yet, with average price' $out 'resell\s+Light Leather\s+18\s+54s50c\s+9g81s'
+CheckMatch 'gold: one waiting step counted as one' $out 'QUEUE: 1 step\(s\) waiting: 1 post \(resell\)'
+
