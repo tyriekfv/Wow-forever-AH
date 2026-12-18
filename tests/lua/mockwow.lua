@@ -44,6 +44,9 @@ frameMT = { __index = function(t, k)
     if k == "Show" then return function(self) self._shown = true end end
     if k == "Hide" then return function(self) self._shown = false end end
     if k == "SetScript" then return function(self, n, f) self._scripts = self._scripts or {}; self._scripts[n] = f end end
+    if k == "SetScale" then return function(self, s) self._scale = s end end
+    if k == "GetScale" then return function(self) return self._scale or 1 end end
+    if k == "Click" then return function(self) self._scripts.OnClick(self) end end
     if k == "SetText" then return function(self, s) self._text = s end end
     if k == "GetText" then return function(self) return self._text end end
     if k == "SetAttribute" then return function(self, n, v) self._attr = self._attr or {}; self._attr[n] = v end end
@@ -55,7 +58,7 @@ function CreateFrame(_, name) local f = setmetatable({}, frameMT); table.insert(
 UIParent = CreateFrame()
 UISpecialFrames, StaticPopupDialogs, SlashCmdList = {}, {}, {}
 function StaticPopup_Show(n) M.popup = n end
-function InCombatLockdown() return false end
+function InCombatLockdown() return M.combat or false end
 function ReloadUI() M.reloaded = true end
 
 -- player
@@ -120,6 +123,7 @@ C_AuctionHouse = {
     CalculateItemDeposit = function() return 150 end,
     CancelAuction = function(a) call("CancelAuction", a) end,
     QueryOwnedAuctions = function() end,
+    CloseAuctionHouse = function() M.Fire("AUCTION_HOUSE_CLOSED") end,
     GetNumOwnedAuctions = function() return #M.owned end,
     GetOwnedAuctionInfo = function(i) local o = M.owned[i]; return o and { auctionID = o[1], itemKey = { itemID = o[2] }, quantity = o[3], buyoutAmount = o[4], status = 0 } end,
 }

@@ -1,5 +1,5 @@
 -- CraftAdvisor: the CraftAdvisor window (minimap icon or /ca) - actions, status, settings - and the minimap icon.
--- All addon actions live here; there are no buttons on the AH frame.
+-- The auction house window is AHFrame.lua.
 local ADDON, ns = ...
 local Char, Settings, TrackSellers, ScansToKeep, AgoText = ns.Char, ns.Settings, ns.TrackSellers, ns.ScansToKeep, ns.AgoText
 local live = ns.live
@@ -124,6 +124,7 @@ local function RefreshWindow()
     RefreshScanButtons(win)
     win.status:SetText(ns.StatusLines())
     win.sellers:SetChecked(TrackSellers())
+    win.openFirst:SetChecked(Settings().openFirst)
     win.keepText:SetText(tostring(ScansToKeep()))
     if ScansToKeep() <= 1 then win.keepMinus:Disable() else win.keepMinus:Enable() end
     if ScansToKeep() >= ns.MAX_SCANS then win.keepPlus:Disable() else win.keepPlus:Enable() end
@@ -149,7 +150,7 @@ local function CreateWindow()
         local close = CreateFrame("Button", nil, w, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT", -2, -2)
     end
-    w:SetSize(340, 394)
+    w:SetSize(340, 420)
     w:SetPoint("CENTER")
     w:SetFrameStrata("DIALOG")
     w:SetClampedToScreen(true)
@@ -226,8 +227,17 @@ local function CreateWindow()
         "Each scan adds about 2 MB (4 MB with seller names)."
     Tooltip(w.keepMinus, "Market scans kept", keepTip)
     Tooltip(w.keepPlus, "Market scans kept", keepTip)
+    w.openFirst = CreateFrame("CheckButton", nil, w, "UICheckButtonTemplate")
+    w.openFirst:SetSize(24, 24)
+    w.openFirst:SetPoint("TOPLEFT", keepLbl, "BOTTOMLEFT", -4, -6)
+    local firstText = w.openFirst:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    firstText:SetPoint("LEFT", w.openFirst, "RIGHT", 2, 0)
+    firstText:SetText("Open CraftAdvisor first at the auction house")
+    w.openFirst:SetScript("OnClick", function(self) Settings().openFirst = self:GetChecked() and true or false; RefreshWindow() end)
+    Tooltip(w.openFirst, "Open CraftAdvisor first", "On: CraftAdvisor's window takes the place of the game's auction house window. " ..
+        "Off: the usual window opens, with a CraftAdvisor button above it.")
     local note = w:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    note:SetPoint("TOPLEFT", keepLbl, "BOTTOMLEFT", 0, -10)
+    note:SetPoint("TOPLEFT", w.openFirst, "BOTTOMLEFT", 4, -4)
     note:SetWidth(308)
     note:SetJustifyH("LEFT")
     note:SetText("Settings are saved on Reload / logout. /ca help - chat commands.")

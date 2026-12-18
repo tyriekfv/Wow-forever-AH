@@ -14,6 +14,7 @@
 --   Plan.lua         the trade plan Claude wrote (overwritten by plan.ps1)
 --   Trade.lua        trade queue at the AH: Next = one action (buy / post / cancel), deals, undercuts
 --   UI.lua           CraftAdvisor window, minimap icon
+--   AHFrame.lua      the auction house window, shown in place of the game's
 --   Commands.lua     /ca slash commands
 
 local ADDON, ns = ...
@@ -98,6 +99,7 @@ StaticPopupDialogs["CRAFTADVISOR_SAVE"] = {
 ns.MAX_SCANS = 3              -- upper limit of the scansToKeep setting
 local DEFAULTS = {
     trackSellers = false, scansToKeep = 3,
+    openFirst = true,         -- our auction house window opens first (AHFrame.lua); false: only its button is shown
     -- trade queue (Trade.lua); money in copper
     minProfit = 500,         -- a snipe / disenchant deal must make at least this much (5s) ...
     minRoi = 15,

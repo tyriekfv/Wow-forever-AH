@@ -25,7 +25,6 @@ local DISENCHANT = 13262
 local SPACING = 1.5            -- seconds between two of our searches (shared AH request channel)
 local SEARCH_TIMEOUT, SEARCH_TRIES, KEY_WAIT = 6, 3, 15
 local ACTION_TIMEOUT = 8       -- seconds to wait for the server to confirm an action
-local LIST_ROWS = 8
 
 local GetNumSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
 local GetSlotLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
@@ -921,11 +920,19 @@ local function SetupDisenchantButton(parent)
 end
 
 ---------------------------------------------------------------------------
--- The panel next to the auction house window
+-- What the auction house window (AHFrame.lua) shows and calls
 ---------------------------------------------------------------------------
-local panel
-local STEP_LABEL = { buy = "Buy", post = "Post", cancel = "Cancel" }
+ns.ItemName, ns.TradeCurrent, ns.TradeParked, ns.OwnAuctions = Name, Current, Parked, OwnAuctions
+ns.NextToDisenchant, ns.CanDisenchant, ns.SetupDisenchantButton = NextToDisenchant, CanDisenchant, SetupDisenchantButton
+function ns.BudgetLeft() return BudgetLeft() end
+function ns.PlanLeft()   -- gold the plan may still spend; 0 when it has no buys left
+    local q = Q()
+    return PlanReserved() > 0 and math.max(0, (q.planBudget or 0) - (q.planSpent or 0)) or 0
+end
 
+---------------------------------------------------------------------------
+-- Buttons at the merchant and the mailbox
+---------------------------------------------------------------------------
 local function PanelButton(parent, text, w, onClick, tip)
     local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     b:SetSize(w, 22)
@@ -936,101 +943,6 @@ local function PanelButton(parent, text, w, onClick, tip)
         b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     end
     return b
-end
-
-local function CreatePanel()
-    local p = CreateFrame("Frame", "CraftAdvisorTradePanel", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    p:SetSize(300, 496)
-    if p.SetBackdrop then
-        p:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-            tile = true, tileSize = 32, edgeSize = 24, insets = { left = 6, right = 6, top = 6, bottom = 6 } })
-    end
-    p:SetFrameStrata("HIGH")
-    p:SetMovable(true); p:EnableMouse(true); p:RegisterForDrag("LeftButton")
-    p:SetScript("OnDragStart", p.StartMoving); p:SetScript("OnDragStop", p.StopMovingOrSizing)
-
-    local title = p:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("TOP", 0, -12)
-    title:SetText("CraftAdvisor Trade")
-    p.gold = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    p.gold:SetPoint("TOPLEFT", 14, -30); p.gold:SetWidth(272); p.gold:SetJustifyH("LEFT")
-
-    p.action = p:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    p.action:SetPoint("TOPLEFT", 14, -62); p.action:SetWidth(272); p.action:SetHeight(64)
-    p.action:SetJustifyH("LEFT"); p.action:SetJustifyV("TOP")
-
-    p.next = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
-    p.next:SetSize(200, 36); p.next:SetPoint("TOPLEFT", 14, -130)
-    p.next:SetText("Next"); p.next:SetScript("OnClick", function() ns.TradeNext() end)
-    p.skip = PanelButton(p, "Skip", 66, function() ns.TradeSkip() end, "Drop this step and go to the next one.")
-    p.skip:SetHeight(36); p.skip:SetPoint("LEFT", p.next, "RIGHT", 6, 0)
-
-    p.msg = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    p.msg:SetPoint("TOPLEFT", 14, -172); p.msg:SetWidth(272); p.msg:SetJustifyH("LEFT")
-
-    local deals = PanelButton(p, "Find deals", 133, function() ns.FindDeals() end,
-        "Snipes, disenchant buys and below-vendor items in your last market scan (Scan market first). TSM values when TSM has them.")
-    deals:SetPoint("TOPLEFT", 14, -194)
-    local under = PanelButton(p, "Check my auctions", 133, function() ns.CheckUndercuts() end,
-        "Searches each item you have listed. Cheaper listings below market are bought out when reselling them pays and it fits the budget; " ..
-        "your auctions priced above market are cancelled and reposted at market. Nothing is ever undercut.")
-    under:SetPoint("LEFT", deals, "RIGHT", 6, 0)
-    local resell = PanelButton(p, "Post resale items", 133, function() ns.QueueResell() end,
-        "Queues a post for everything you bought to resell, and for enchanting materials in your bags.")
-    resell:SetPoint("TOPLEFT", deals, "BOTTOMLEFT", 0, -4)
-    local clear = PanelButton(p, "Clear queue", 133, function() ns.TradeClear() end, "Removes every step.")
-    clear:SetPoint("LEFT", resell, "RIGHT", 6, 0)
-
-    p.de = SetupDisenchantButton(p)
-    p.de:SetPoint("TOPLEFT", resell, "BOTTOMLEFT", 0, -4)
-    -- the whole loop from this panel: scan, then save for Claude
-    local scan = PanelButton(p, "Scan market", 133, function() if ns.RequestMarketScan then ns.RequestMarketScan() end end,
-        "Full auction house scan (the server allows one every 15 min). Deals are found when it finishes. Run your TSM scan too.")
-    scan:SetPoint("TOPLEFT", p.de, "BOTTOMLEFT", 0, -4)
-    local save = PanelButton(p, "Save + Reload", 133, function() if ns.SaveAndReload then ns.SaveAndReload() else ReloadUI() end end,
-        "Writes everything to disk so Claude can read it, then reloads. Then ask Claude for a plan.")
-    save:SetPoint("LEFT", scan, "RIGHT", 6, 0)
-
-    local hdr = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    hdr:SetPoint("TOPLEFT", 14, -302); hdr:SetText("Queue")
-    p.rows = {}
-    for i = 1, LIST_ROWS do
-        local r = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        r:SetPoint("TOPLEFT", 14, -304 - i * 18); r:SetWidth(272); r:SetJustifyH("LEFT"); r:SetWordWrap(false)
-        p.rows[i] = r
-    end
-    p.more = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    p.more:SetPoint("TOPLEFT", 14, -308 - (LIST_ROWS + 1) * 18)
-    return p
-end
-
-local function StepLine(s)
-    local what = s.a == "buy" and string.format("%d x %s  max %s", s.qty, Name(s.id), Money(s.max))
-        or s.a == "post" and string.format("%d x %s%s", s.qty, Name(s.id), s.price and ("  ~" .. Money(s.price)) or "")
-        or Name(s.id)
-    return string.format("|cffffd100%s|r [%s] %s%s", STEP_LABEL[s.a] or s.a, s.src or "?", what, Parked(s) and " |cffaaaaaa(in mail)|r" or "")
-end
-
-function ns.TradeRefresh()
-    if not (panel and panel:IsShown()) then return end
-    local inc, out = ns.GoldToday()
-    local q = Q()
-    local planLeft = (q.planBudget or 0) - (q.planSpent or 0)
-    panel.gold:SetText(string.format("Gold %s   deals budget %s%s\nToday: +%s / -%s  (net %s%s)", Money(GetMoney()), Money(BudgetLeft()),
-        PlanReserved() > 0 and ("   plan " .. Money(math.max(0, planLeft))) or "",
-        Money(inc), Money(out), inc - out < 0 and "-" or "", Money(math.abs(inc - out))))
-    local s = Current()
-    panel.action:SetText((s and s.why and T.phase ~= "job") and (T.text .. "\n|cffaaaaaa" .. s.why .. "|r") or T.text)
-    local can = (T.phase == "ready" or T.phase == "confirm") and T.fn ~= nil
-    panel.next:SetText(T.phase == "confirm" and "Confirm" or can and "Next: do it" or "Next")
-    panel.msg:SetText(T.msg or "")
-    local steps = Q().steps
-    for i = 1, LIST_ROWS do panel.rows[i]:SetText(steps[i] and StepLine(steps[i]) or "") end
-    panel.more:SetText(#steps > LIST_ROWS and string.format("... and %d more", #steps - LIST_ROWS) or "")
-    if not InCombatLockdown() then
-        local id = NextToDisenchant()
-        if id and CanDisenchant() then panel.de:SetText("Disenchant " .. Name(id)); panel.de:Show() else panel.de:Hide() end
-    end
 end
 
 local merchantBtn, mailBtn
@@ -1059,19 +971,14 @@ end
 ---------------------------------------------------------------------------
 ns.On("PLAYER_LOGIN", function() pcall(ImportPlan) end)
 ns.On("AUCTION_HOUSE_SHOW", function()
-    if not panel then panel = CreatePanel() end
-    panel:ClearAllPoints()
-    if AuctionHouseFrame then panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, 0) else panel:SetPoint("RIGHT", -40, 0) end
     local st = Settings()
     ns.spent = 0
     ns.budget = (tonumber(st.budget) or 0) > 0 and tonumber(st.budget) or math.floor(GetMoney() * (tonumber(st.budgetPct) or 25) / 100)
     T.msg = ""
-    panel:Show()
     T.phase = "idle"
     C_Timer.After(0.5, Prepare)
 end)
 ns.On("AUCTION_HOUSE_CLOSED", function()
-    if panel then panel:Hide() end
     T.pending, T.fn, S.cur = nil, nil, nil
     T.phase = "idle"
 end)

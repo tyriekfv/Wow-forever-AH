@@ -10,7 +10,7 @@ Scripts: `$q = "<skill>\scripts\query"`; `$d = "<skill>\scripts\data"`.
 | Need | Source |
 |---|---|
 | Prices (market, historical, min buyout, disenchant value) | **TSM desktop app file**, read from disk by the scripts (fresh about every hour, no game needed; reference.md "TSM app data"). Disenchant value and vendor-buy prices, and everything without that file: TSM in game, saved by CraftAdvisor on every Save + Reload |
-| Depth, every listing's price tier, sellers | in-game **"Scan market"** (CraftAdvisor window or the trade panel at the AH) |
+| Depth, every listing's price tier, sellers | in-game **"Scan market"** (CraftAdvisor window, or its auction house window) |
 | Cloud AH data (`sync.ps1`) | **off** (settings `cloud.repo` is empty). Don't run or suggest sync; history only builds up from the user's own scans |
 | Recipes, skill, bags, bank, gold | **CraftAdvisor "Scan professions"** (only in game) |
 | Seller names | in-game **"Scan market"** with "Save seller names" ticked in the CraftAdvisor window (see reference.md) |
@@ -81,7 +81,7 @@ Errors print one `ERROR:` line. An unresolved name is listed under "not resolved
 
 **How the user wants to work (2026-12-18): Claude decides everything, the user only presses buttons.** Gold-making bores them; they need gold to play. Don't ask them to choose items, review a draft or pick between options: take the most profitable actions across everything (posts, buyouts, snipes, disenchant buys, merchant sales), write the plan, and tell them which buttons to press. Merchant sales must always make money. Crafting waits until there is gold for it.
 
-The user trades with the **CraftAdvisor Trade panel** next to the AH window. Every press of **Next** (or its key binding) does **one** AH action (buy, post or cancel) after a live check of the listing. The game allows nothing else: never promise "one click does everything".
+The user trades in **CraftAdvisor's auction house window** (addon 1.10.0), which opens in place of the game's; its TSM and WoW UI buttons switch to the other windows, the green CraftAdvisor button leads back. Every press of **Next** (or its key binding) does **one** AH action (buy, post or cancel) after a live check of the listing. The game allows nothing else: never promise "one click does everything".
 
 **Selling rule (decided with the user 2026-12-18): never undercut.** Everything is posted at the market price (TSM market value, or the plan's `price`). When other players list below that price, either **buy them all out and then post at market** (if feasible), or **post at market anyway**. Feasible = every unit below market can be bought (gear: one per auction), reselling them all still gains after the 5% cut at **min(market, TSM region sale average)**, i.e. what buyers really pay (agreed 2026-12-18, 2.8.1 / addon 1.9.2; the post itself stays at market), and the whole buyout fits the budget. The game re-checks this live before every post.
 

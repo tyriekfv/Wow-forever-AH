@@ -36,7 +36,7 @@ CraftAdvisorPlan = { made = 1799999000, note = "test plan", budget = 500000, ste
 } }
 
 local ns = M.Load(ADDON, { "Core.lua", "Inventory.lua", "Prices.lua", "Professions.lua", "MarketScan.lua", "LiveScan.lua",
-    "AhLog.lua", "Ledger.lua", "Trade.lua", "Commands.lua" })
+    "AhLog.lua", "Ledger.lua", "Trade.lua", "UI.lua", "AHFrame.lua", "Commands.lua" })
 M.Fire("ADDON_LOADED", "CraftAdvisor")
 M.Fire("PLAYER_LOGIN")
 M.Run(1)
@@ -276,6 +276,70 @@ M.Fire("AUCTION_HOUSE_SHOW"); M.Run(30)
 check("AH open, step ready, 30 s pass: still no call", #M.calls == before and ns.trade.phase == "ready")
 
 -- optional: write the saved data like the game does, for the PowerShell tests (gold.ps1)
+io.write("auction house window\n")
+M.Fire("AUCTION_HOUSE_CLOSED"); M.Run(1)
+local ah, ca = CreateFrame("Frame", "AuctionHouseFrame"), nil
+local function Open() M.Fire("AUCTION_HOUSE_SHOW"); M.Run(1); ca = _G.CraftAdvisorAHFrame end
+local function Close() M.Fire("AUCTION_HOUSE_CLOSED"); M.Run(1) end
+ah:SetScale(0.9)
+ca = _G.CraftAdvisorAHFrame
+Open()
+check("opens first, the game's window is out of sight", ca and ca:IsShown() and ah:GetScale() < 0.01)
+ca.wow:Click()
+check("WoW UI: the game's window is back at its own scale", not ca:IsShown() and ah:GetScale() == 0.9 and ns.ahOpen)
+SlashCmdList.CRAFTADVISOR("ah")
+check("/ca ah: back to ours", ca:IsShown() and ah:GetScale() < 0.01)
+ah:SetScale(0.8); ca._scripts.OnUpdate(ca, 1)
+check("the game rescales its window: put away again", ah:GetScale() < 0.01)
+Close()
+check("AH closed: ours hidden, the new scale restored", not ca:IsShown() and ah:GetScale() == 0.8)
+Open(); ca.close:Click()
+check("X ends the visit and restores the game's window", not ca:IsShown() and not ns.ahOpen and ah:GetScale() == 0.8)
+
+M.owned = { { 901, 2318, 10, 10000 }, { 902, 4306, 5, 2500 } }
+Open()
+ca.tabs.auctions:Click()
+local rows, before = ca.pages.auctions.list.rows, #M.calls
+check("my auctions: both listed", rows[1].entry and rows[1].entry.auction == 901 and rows[2].entry.auction == 902)
+rows[2].cancel:Click()
+check("cancel: the first press only asks", #M.calls == before and rows[2].cancel.label:GetText() == "Sure?")
+M.Run(2)
+ns.trade.phase = "idle"
+rows[2].cancel:Click()
+check("cancel: the second press cancels that auction", #M.calls == before + 1 and M.Last()[1] == "CancelAuction" and M.Last()[2] == 902)
+ca.tabs.queue:Click()
+check("queue page: the first step is listed", (ca.pages.queue.list.rows[1].entry or nil) == ns.TradeQueue().steps[1])
+Close()
+
+-- TSM opens its window: the game's one is already away
+ah:SetScale(0.001); Open()
+check("over TSM: ours on top", ca:IsShown())
+Close()
+check("over TSM: the game's window is left to TSM", ah:GetScale() == 0.001)
+ah:SetScale(1)
+local clickedAt
+local tab = CreateFrame("Button"); tab:SetScript("OnClick", function() clickedAt = ah:GetScale() end)
+LibStub = function(name) return name == "LibAHTab-1-0" and { DoesIDExist = function(_, id) return id == "TSM_AH_TAB" end, GetButton = function() return tab end } or nil end
+Open(); ca.tsm:Click()
+check("TSM button: the scale is restored before TSM opens", clickedAt == 1 and not ca:IsShown())
+Close(); LibStub = nil
+
+M.combat = true; Open()
+check("in combat: the game's window stays", not ca:IsShown() and ah:GetScale() == 1)
+M.combat = false; Close()
+Open(); M.combat = true; Close()
+check("AH closed in combat: the game's window is back at once", ah:GetScale() == 1)
+M.combat = false; M.Fire("PLAYER_REGEN_ENABLED")
+check("... and ours is hidden after the fight", not ca:IsShown())
+CraftAdvisorDB.settings.openFirst = false; Open()
+check("openFirst off: the game's window stays", not ca:IsShown() and ah:GetScale() == 1)
+CraftAdvisorDB.settings.openFirst = true; Close()
+local real = ns.TradeCurrent
+ns.TradeCurrent = function() error("boom") end; Open()
+check("an error in ours: the game's window stays", not ca:IsShown() and ah:GetScale() == 1 and M.Printed("boom"))
+ns.TradeCurrent = real; Close()
+M.owned = {}
+
 local out = os.getenv("WF_SAVEDVARS")
 if out then
     local function ser(v, ind)

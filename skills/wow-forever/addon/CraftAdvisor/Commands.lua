@@ -17,6 +17,8 @@ SlashCmdList.CRAFTADVISOR = function(msg)
         ns.SaveAndReload()
     elseif msg:match("^top") then
         ns.TopReport(tonumber(msg:match("%d+")) or 10)
+    elseif msg == "ah" then
+        ns.ToggleAHWindow()
     elseif msg == "next" then
         ns.TradeNext()
     elseif msg == "skip" then
@@ -42,7 +44,7 @@ SlashCmdList.CRAFTADVISOR = function(msg)
         print("Location: " .. ns.LocationText(ns.Char().location))
         print("Seller names: " .. (ns.TrackSellers() and "saved" or "not saved") .. ";  market scans kept: " .. ns.ScansToKeep())
     else
-        print("|cff33ff99CraftAdvisor|r /ca - open the window;  /ca status;  /ca scan - full AH scan (at the AH);  /ca refresh - live prices of your items (at the AH);  /ca update - scan all professions + save;  " ..
+        print("|cff33ff99CraftAdvisor|r /ca - open the window;  /ca status;  /ca ah - show / hide the auction house window;  /ca scan - full AH scan (at the AH);  /ca refresh - live prices of your items (at the AH);  /ca update - scan all professions + save;  " ..
             "/ca next - trade queue: next action (bind a key: Key Bindings > AddOns > CraftAdvisor);  /ca skip;  /ca deals;  /ca undercut;  /ca resell;  /ca clear;  /ca gold;  " ..
             "/ca top [N] - best recipes now;  /ca save - write data to disk (reload);  /ca minimap - hide/show the icon")
     end
