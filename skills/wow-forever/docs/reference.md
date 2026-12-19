@@ -19,6 +19,7 @@ Details behind `docs\trade.md`. **Don't read this for a normal "what to craft" r
 CraftAdvisorDB = {
   version = 1, pricesUpdated = <unix>, auctionator = true|false (true if TSM or Auctionator gave prices), priceAddon = "TSM"|"Auctionator"|nil,
   chars = {
+    -- each character also has auctions = { t, items = { [id] = qty } }: its active auctions (addon 1.14.0)
     ["Name"] = {          -- name only (the realm is empty in Forever); old data may use "Name-"
       class, level, money (copper), bagsScanned, bankScanned,
       location = { zone, subZone?, map?, mapID?, x?, y? (percent, like /way; nil in instances),

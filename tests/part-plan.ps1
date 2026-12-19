@@ -115,6 +115,16 @@ function Clicks([string]$ladder, [int]$n, [int]$q) {
 CheckMatch 'draft: one by one, only those worth two presses' (Clicks '425:3,600:4' 7 7) 'Cheap Writ\s+3\s+12s75c\s+15s75c\s+snipe'
 CheckMatch 'draft: the same as a stack takes them all' (Clicks '425:3,600:4' 2 7) 'Cheap Writ\s+7\s+36s75c\s+29s75c\s+snipe'
 CheckMatch 'draft: not worth the clicking is counted' (Clicks '600:4' 4 4) 'not worth the clicking \(under 2s00c per press\): 1'
+# iron: 20 sold a day, 10 cheap ones listed. 12 of our own auctions and 3 bought ones in the mail leave room for 5
+function Held([string]$t, [int]$listed) {
+    $x = [IO.File]::ReadAllText($gl).Replace('["canDE"] = true }', "[`"canDE`"] = true, [`"auctions`"] = { [`"t`"] = $t, [`"items`"] = { [3575] = $listed } } }")
+    $x = $x.Replace('["resell"] = { [2318] = 18 }', '["resell"] = { [2318] = 18, [3575] = 3 }')
+    $f = Join-Path $tmp 'trade-held.lua'; [IO.File]::WriteAllText($f, $x)
+    Run 'query\plan.ps1' @('-Draft', '-File', $f, '-Out', $dj3, '-Settings', $ks)
+}
+CheckMatch 'draft: what is listed and in the mail leaves room for 5' (Held $now 12) 'Iron Bar\s+5\s+1g00s'
+CheckMatch 'draft: a day of sales held: none' (Held $now 17) 'a day of sales or more already held \(bags, mail, listed\): 1'
+CheckMatch 'draft: auctions seen over a day ago have expired' (Held ($now - 90000) 17) 'Iron Bar\s+10\s+2g00s'
 $gl2 = Join-Path $tmp 'trade-endings.lua'; $dj2 = Join-Path $tmp 'draft-endings.json'
 $txt = [IO.File]::ReadAllText($gl)
 $txt = $txt.Replace('["latest"] = {', '["latest"] = { ["ends"] = { ["gear"] = 40, ["read"] = 39 }, ["endingDeals"] = { { ["id"] = 7001, ["var"] = "12001", ["qty"] = 1, ["max"] = 350, ["value"] = 9000, ["profit"] = 8110, ["cost"] = 350, ["a"] = "buy" } },')

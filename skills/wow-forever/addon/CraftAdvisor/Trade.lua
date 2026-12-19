@@ -119,6 +119,21 @@ local function SellsWell(id)
     local r, d = ns.SalesOf(id)
     return r and r >= (tonumber(st.minSaleRate) or 10) / 100 and (d or 0) >= (tonumber(st.minSoldDay) or 1), d
 end
+-- what this character already has for sale, saved for plan.ps1: chars[..].auctions = { t, items = { [id] = qty } }. Filled
+-- when the server sends the list (asked for at every visit), and kept up to date by our own posts and cancels in between
+local function Listed(id)
+    local a = ns.charKey and ns.Char().auctions
+    return a and time() - (a.t or 0) < 86400 and a.items[id] or 0
+end
+local function AddListed(id, n)
+    local c = ns.Char()
+    if not c.auctions or time() - (c.auctions.t or 0) >= 86400 then c.auctions = { t = time(), items = {} } end
+    local items = c.auctions.items
+    items[id] = math.max(0, (items[id] or 0) + n)
+    if items[id] == 0 then items[id] = nil end
+end
+-- how many we hold to sell: in the bags or bought to resell (perhaps still in the mail), and listed
+local function Holding(id) return math.max(BagCount(id), Q().resell[id] or 0) + Listed(id) end
 local function CanDisenchant() return (IsPlayerSpell and IsPlayerSpell(DISENCHANT)) or (IsSpellKnown and IsSpellKnown(DISENCHANT)) or false end
 
 -- lowest price an item may be posted at: cost basis + the AH cut, and never less than a merchant pays
@@ -492,7 +507,10 @@ local function ClearStep(id, rows, market, isCommodity, plan, var)
     -- they must actually sell: no buyouts of slow sellers, nor of more than about a day of region sales
     local sells, perDay = SellsWell(id)
     if not sells then return nil, perDay and "it sells slowly (TSM sale rate / sold per day)" or "no TSM sales data for it", qty end
-    if qty > math.max(1, math.floor(perDay)) then return nil, string.format("%d is more than a day of sales (about %d)", qty, math.floor(perDay)), qty end
+    local listed = Listed(id)
+    if qty + listed > math.max(1, math.floor(perDay)) then
+        return nil, string.format("%d%s is more than a day of sales (about %d)", qty, listed > 0 and string.format(" with your %d listed", listed) or "", math.floor(perDay)), qty
+    end
     if cost > BudgetLeft(step) then return nil, string.format("buying them costs %s, only %s available", Money(cost), Money(BudgetLeft(step))), qty end
     return step, nil, qty
 end
@@ -592,6 +610,7 @@ local function Posted()
     T.pending = nil
     local s, q = p.step, Q()
     s.qty = s.qty - p.n
+    AddListed(s.id, p.n)
     if q.resell[s.id] then q.resell[s.id] = math.max(0, q.resell[s.id] - p.n); if q.resell[s.id] == 0 then q.resell[s.id] = nil end end
     if s.qty <= 0 then Remove(s) end   -- otherwise the next check drops it when none are left in the bags
     Note(string.format("posted %d x %s at %s.", p.n, StepName(s), Money(p.price)))
@@ -637,6 +656,7 @@ local function Cancelled(auctionID)
     T.pending = nil
     local s = p.step
     s.qty = (s.qty or 1) - 1
+    AddListed(s.id, -(p.qty or 1))
     if s.auction or s.qty <= 0 then Remove(s) end
     if s.repost ~= false then
         table.insert(Q().steps, { a = "post", id = s.id, var = s.var, qty = p.qty, price = s.price, floor = s.floor, src = "undercut", mail = true, t = time(),
@@ -763,7 +783,11 @@ local function CheckPlanBuys(scan)
             elseif net and (n == 0 or (profit < all and not more)) then why = "it no longer pays"
             elseif market and not s.var then
                 local ok, perDay = SellsWell(s.id)
-                if ok and BelowMarket(it, ladder, market) > math.max(1, math.floor(perDay)) then why = "too many are listed below market now" end
+                local day = ok and math.max(1, math.floor(perDay))
+                local room = day and day - Holding(s.id)
+                if day and BelowMarket(it, ladder, market) > day then why = "too many are listed below market now"
+                elseif room and room <= 0 then why = "you already have " .. Holding(s.id) .. " to sell, about a day of sales or more"
+                elseif room and room < s.qty then s.qty, n = room, math.min(n, room) end
             end
             if why then
                 if s == current then S.cur, T.fn, T.phase = nil, nil, "idle" end
@@ -813,12 +837,14 @@ function ns.FindDeals(quiet)
                     local a = { use = use, qty = 0, profit = 0, max = 0, cost = 0 }
                     local each, all = WorthClicks(id, use)
                     -- a resale buy takes no more than about a day of region sales: the rest would sit unsold
+                    -- and what we already hold counts too, or every scan would buy another day's worth
                     local cap = use == "snipe" and math.max(1, math.floor(select(2, SellsWell(id)) or 1)) or nil
+                    local room = cap and cap - Holding(id)
                     local ladder = Ladder(it.ladder)
                     for _, t in ipairs(ladder) do
                         local p, qty = t[1], t[2]
                         if maxUnit > 0 and p > maxUnit then break end
-                        if cap then if a.qty >= cap then break end; qty = math.min(qty, cap - a.qty) end
+                        if room then if a.qty >= room then break end; qty = math.min(qty, room - a.qty) end
                         local pu = f(p)
                         if not pu or pu <= 0 or pu < each then break end   -- tiers are cheapest first: the rest pay even less
                         a.qty, a.profit, a.max, a.cost = a.qty + qty, a.profit + pu * qty, p, a.cost + p * qty
@@ -1187,6 +1213,23 @@ ns.On("AUCTION_HOUSE_SHOW", function()
     T.msg = ""
     T.phase = "idle"
     C_Timer.After(0.5, Prepare)
+end)
+-- our auctions: asked for at every visit, so deals and plans know what is listed already. A long list comes in parts
+local ownedSeen = 0
+ns.On("AUCTION_HOUSE_SHOW", function()
+    ownedSeen = 0
+    C_Timer.After(1, function() if ns.ahOpen then pcall(C_AuctionHouse.QueryOwnedAuctions, {}) end end)
+end)
+ns.On("OWNED_AUCTIONS_UPDATED", function()
+    local AH = C_AuctionHouse
+    local n = AH.GetNumOwnedAuctions and AH.GetNumOwnedAuctions() or 0
+    if ns.ahOpen and n > ownedSeen and AH.HasFullOwnedAuctionResults and AH.RequestMoreOwnedAuctions and not AH.HasFullOwnedAuctionResults() then
+        ownedSeen = n
+        C_Timer.After(1, function() if ns.ahOpen then pcall(AH.RequestMoreOwnedAuctions) end end)
+    end
+    local items = {}
+    for _, a in ipairs(OwnAuctions()) do items[a[2]] = (items[a[2]] or 0) + a[3] end
+    ns.Char().auctions = { t = time(), items = items }
 end)
 ns.On("AUCTION_HOUSE_CLOSED", function()
     T.pending, T.fn, S.cur = nil, nil, nil

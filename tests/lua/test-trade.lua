@@ -249,6 +249,30 @@ check("a plan newer than the scan is left alone", #q.steps >= 5 and q.steps[1].q
 scan.items, q.planMade, q.steps = oldItems, made, {}
 M.Run(10)
 
+io.write("what is held counts against the day of sales\n")
+scan.items, q.planMade = { [7010] = { ladder = "50:30,700:5", q = 35, n = 35, med = 50 } }, scan.time + 60
+tsm.DBRegionSoldPerDay[7010] = 40
+local function Again() q.steps = {}; ns.FindDeals(true); return q.steps[1] and q.steps[1].qty or 0 end
+M.owned = {}; M.Fire("OWNED_AUCTIONS_UPDATED")
+check("nothing held: all 30", Again() == 30, Again())
+M.owned = { { 811, 7010, 1, 700 }, { 812, 7010, 14, 700 } }; M.Fire("OWNED_AUCTIONS_UPDATED")
+check("15 listed: 25 more, and saved for the plan", Again() == 25 and ns.Char().auctions.items[7010] == 15, Again())
+q.resell[7010] = 20; M.bags[4][1] = { 7010, 12 }
+check("20 bought, 12 of them in the bags: not counted twice", Again() == 5, Again())
+q.resell[7010] = 25
+check("a full day held: none", Again() == 0, Again())
+q.steps = { Plan(7010, 5, 50, "resell") }; q.planMade = scan.time - 60
+ns.FindDeals(true)
+check("an older plan's buy of it goes too", #q.steps == 0 and M.Printed("you already have 40 to sell"), #q.steps)
+q.resell[7010], M.bags[4][1], M.owned = nil, nil, {}; M.Fire("OWNED_AUCTIONS_UPDATED")
+scan.items, q.planMade, q.steps = oldItems, made, {}
+M.owned = { { 813, 4306, 80, 2000 } }; M.Fire("OWNED_AUCTIONS_UPDATED"); M.owned = {}
+M.bags[0][2] = { 4306, 20 }; M.listings[4306] = { { 900, 30 }, { 2100, 40 } }
+q.steps = { { a = "post", id = 4306, qty = 20, src = "resell" } }
+ns.TradePrepare(); M.Run(5)
+check("a buyout counts what is listed: 30 + 80 is over 100 a day", #q.steps == 1 and ns.trade.text:find("30 with your 80 listed") ~= nil, ns.trade.text)
+M.Fire("OWNED_AUCTIONS_UPDATED"); q.steps = {}
+
 io.write("a dropped search is sent again soon\n")
 M.bags[0][2] = { 4306, 20 }; M.listings[4306] = { { 2100, 40 } }
 q.steps = { { a = "post", id = 4306, qty = 20, src = "resell" } }
@@ -290,10 +314,13 @@ ns.CheckUndercuts(); M.Run(10)
 check("own auction above market: cancel queued", q.steps[1] and q.steps[1].a == "cancel" and q.steps[1].auction == 801, q.steps[1] and q.steps[1].a)
 M.Run(3)
 check("cancel ready", ns.trade.phase == "ready" and ns.trade.text:find("CANCEL"), ns.trade.text)
+M.Fire("OWNED_AUCTIONS_UPDATED")
+local listedBefore = ns.Char().auctions.items[4306]
 ns.TradeNext()
 check("CancelAuction 801", M.Last()[1] == "CancelAuction" and M.Last()[2] == 801)
 M.owned = {}
 M.Fire("AUCTION_CANCELED", 801); M.Run(0.5)
+check("cancelled: no longer counted as listed", listedBefore == 20 and not ns.Char().auctions.items[4306], listedBefore)
 check("cancelled: repost at market queued", q.steps[1] and q.steps[1].a == "post" and q.steps[1].qty == 20 and q.steps[1].price == 2000, q.steps[1] and q.steps[1].price)
 q.steps = {}
 M.owned = { { 802, 4306, 20, 2000 } }   -- at market

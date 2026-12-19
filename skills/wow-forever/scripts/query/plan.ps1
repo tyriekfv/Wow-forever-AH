@@ -103,6 +103,16 @@ if ($Draft) {
             $rows += [pscustomobject]@{ item = $name; qty = $qty; value = '-'; decision = $(if ($gear) { 'gear without a better AH price: left alone' } else { 'no TSM price and no vendor price: left alone' }) }
         }
     }
+    # already listed by this character (addon 1.14.0 saves it; older than a day = all expired), and all it holds to sell
+    $own = $d.char['auctions']
+    if ($own -and ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$own['t']) -ge 86400) { $own = $null }
+    $resell = if ($d.db['queue']) { $d.db['queue']['resell'] }
+    function Listed($id) { if ($own -and $own['items'] -and $own['items'][[string]$id]) { [int]$own['items'][[string]$id] } else { 0 } }
+    function Holding($id) {
+        $b = if ($bags[[string]$id]) { [int]$bags[[string]$id] } else { 0 }
+        $r = if ($resell -and $resell[[string]$id]) { [int]$resell[[string]$id] } else { 0 }
+        [Math]::Max($b, $r) + (Listed $id)
+    }
     # the posts' deposits come first: what is already in the bags is sold before any gold is spent
     $posts = @($posts | Sort-Object net -Descending)
     $postOk = @{}
@@ -127,7 +137,7 @@ if ($Draft) {
             if ($p.sales -and $half -gt [Math]::Max(1, [Math]::Floor($p.sales[1]))) { $hold[$p.id] = $half; $budget += $p.dep; continue }
             # bought to resell: it must sell, and not more than about a day of region sales
             if (-not (SellsWell $p.sales)) { $notes[$p.id] = "$q below market: not bought out, $(SalesTxt $p.sales)"; continue }
-            if ($q -gt [Math]::Max(1, [Math]::Floor($p.sales[1]))) { $notes[$p.id] = "$q below market: not bought out, more than a day of sales ($(SalesTxt $p.sales))"; continue }
+            if ($q + (Listed $p.id) -gt [Math]::Max(1, [Math]::Floor($p.sales[1]))) { $notes[$p.id] = "$q below market$(if (Listed $p.id) { " and $(Listed $p.id) of yours listed" }): not bought out, more than a day of sales ($(SalesTxt $p.sales))"; continue }
             $dq = Deposit $d $p.id $q
             $opts += [pscustomobject]@{ id = $p.id; q = $q; cost = $cost + $dq; need = $top * $q + $dq; gain = $gain - $dq; top = $top; market = $p.market; spend = $cost; real = $real }
         }
@@ -153,7 +163,7 @@ if ($Draft) {
         if ($last -lt $mkt -and [double]$e['q'] -gt $all) { $below += [double]$e['q'] - $all }
         $below
     }
-    $chk = [ordered]@{ clicks = 0; scanned = 0; priced = 0; snipe = 0; de = 0; vendor = 0; deGear = 0; slow = 0; wall = 0 }
+    $chk = [ordered]@{ held = 0; clicks = 0; scanned = 0; priced = 0; snipe = 0; de = 0; vendor = 0; deGear = 0; slow = 0; wall = 0 }
     if ($scan -and $scan['items']) {
         foreach ($k in $scan['items'].Keys) {
             $id = [int]$k; $chk.scanned++
@@ -177,6 +187,8 @@ if ($Draft) {
             elseif ($mkt -gt 0 -and (SellsWell $sv)) { $uses.snipe = { param($p) if ($p -le $real * $snipePct) { $real * (1 - $cut) - $p } else { 0 } } }
             elseif ($mkt -gt 0) { $chk.slow++ }
             $capDay = if ($sv) { [Math]::Max(1, [Math]::Floor($sv[1])) } else { 0 }
+            $room = $capDay
+            if ($uses.snipe) { $room = $capDay - (Holding $id); if ($room -le 0) { $uses.Remove('snipe'); $chk.held++ } }   # what is held already counts
             $tiers = @(foreach ($m in [regex]::Matches([string]$scan['items'][$k]['ladder'], '(\d+):(\d+)')) { , @([double]$m.Groups[1].Value, [int]$m.Groups[2].Value) })
             $best = $null
             $single = OneByOne $i $scan['items'][$k]
@@ -191,7 +203,7 @@ if ($Draft) {
                     if ($pu -le 0) { break }
                     if ($pu -lt $each) { $tooLittle = $true; break }
                     $n3 = $t[1]
-                    if ($use -eq 'snipe') { if ($a.q -ge $capDay) { break }; $n3 = [Math]::Min($n3, $capDay - $a.q) }   # a day of sales at most
+                    if ($use -eq 'snipe') { if ($a.q -ge $room) { break }; $n3 = [Math]::Min($n3, $room - $a.q) }   # a day of sales at most, with what is held
                     $a.q += $n3; $a.gain += $pu * $n3; $a.spend += $t[0] * $n3; $a.top = $t[0]
                 }
                 if ($use -eq 'snipe') {
@@ -276,6 +288,7 @@ if ($Draft) {
         if ($scan['ends']) { "  good endings (gear like 'of the Bear' listed far below the same item with the same ending): $endings found; endings read for $($scan['ends']['read']) of $($scan['ends']['gear']) gear listings" }
         else { '  good endings: not checked, this scan was made by an addon older than 1.11.0 (Scan market again)' }
         "  merchant buys (listed below what a merchant pays): $($chk.vendor) found"
+        "  a day of sales or more already held (bags, mail, listed): $($chk.held)"
         "  not worth the clicking (under $(Fmt $perPress) per press): $($chk.clicks)"
         "  rules: at least $(Fmt $minProfit) and $([int]($minRoi * 100))% profit per deal (merchant buys: $(Fmt $vendMin)); best profit per gold first, while the budget lasts."
         "  taken: $($deals.Count) deal(s), spend $(Fmt $dealSpend), profit about $(Fmt $dealGain)$(if ($dealSkip) { "; $dealSkip more did not fit the budget" })."
