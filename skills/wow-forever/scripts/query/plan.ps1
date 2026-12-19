@@ -21,7 +21,6 @@ trap { Write-Output "ERROR: $($_.Exception.Message)"; exit 1 }
 . (Join-Path $PSScriptRoot '..\lib\common.ps1')
 
 $cut = 0.05   # AH cut
-$durFactor = 2  # deposit estimate: 24 h posts (postDuration 2)
 # ---------- the saved data: gold, bags, TSM prices, last market scan ----------
 function Load-Db {
     $cfg = if (Test-Path $Settings) { Get-WfSettings $Settings } else { $null }
@@ -46,7 +45,13 @@ function Load-Db {
 function Info($d, $id) { $it = $d.db['items']; if ($it) { $it[[string][int]$id] } }
 function ItemName($d, $id) { $i = Info $d $id; if ($i -and $i['name']) { $i['name'] } else { "item $id" } }
 function VendorSell($d, $id) { $i = Info $d $id; if ($i -and $i['vendorSell']) { [double]$i['vendorSell'] } else { 0 } }
-function Deposit($d, $id, $qty) { [Math]::Ceiling((VendorSell $d $id) * $qty * 0.15 * $durFactor) }   # estimate; the game shows the real one
+# deposit estimate (the game shows the real one): 20% of the merchant price for 8 h (measured 2026-12-18), three times that for 24 h.
+# Like the addon (Trade.lua, Duration): 24 h while that is at most 5% of the market value, else 8 h
+function Deposit($d, $id, $qty) {
+    $dep8 = (VendorSell $d $id) * $qty * 0.2
+    $i = Info $d $id; $mv = if ($i -and $i['market']) { [double]$i['market'] * $qty } else { 0 }
+    [Math]::Ceiling($(if ($dep8 * 3 -le $mv * 0.05) { $dep8 * 3 } else { $dep8 }))
+}
 $reserveC = ConvertTo-Copper $Reserve; if ($null -eq $reserveC) { throw "-Reserve '$Reserve' is not an amount" }
 
 # ---------- -Draft: every bag item goes where it pays most; buyouts below market by best return per gold ----------
@@ -103,19 +108,23 @@ if ($Draft) {
     $postOk = @{}
     foreach ($p in $posts) { if ($p.dep -le $budget) { $budget -= $p.dep; $postOk[$p.id] = $true } }
     # buyout options of items being posted: all tiers below market, as one block per item
+    $hold = @{}   # posts that wait: too many listed far below market
     $postIds = @{}; foreach ($p in $posts) { if ($postOk[$p.id]) { $postIds[$p.id] = $p } }
     if ($scan -and $scan['items']) {
         foreach ($p in $postIds.Values) {
             $e = $scan['items'][[string]$p.id]; if (-not $e) { continue }
             if ($e['v']) { $notes[$p.id] = 'priced in game by its ending'; continue }   # listings of other endings say nothing
-            $q = 0; $cost = 0; $gain = 0; $top = 0
+            $q = 0; $cost = 0; $gain = 0; $top = 0; $half = 0
             $real = RealValue (Info $d $p.id) $p.market
             foreach ($m in [regex]::Matches([string]$e['ladder'], '(\d+):(\d+)')) {
                 $u = [double]$m.Groups[1].Value; $n2 = [int]$m.Groups[2].Value
                 if ($u -ge $p.market) { break }
+                if ($u * 2 -lt $p.market) { $half += $n2 }
                 $q += $n2; $cost += $u * $n2; $gain += ($real * (1 - $cut) - $u) * $n2; $top = $u
             }
             if ($q -le 0) { continue }
+            # more than a day of sales listed at less than half our price: a post at market can't sell now (same rule in game, Trade.lua CheapWall)
+            if ($p.sales -and $half -gt [Math]::Max(1, [Math]::Floor($p.sales[1]))) { $hold[$p.id] = $half; $budget += $p.dep; continue }
             # bought to resell: it must sell, and not more than about a day of region sales
             if (-not (SellsWell $p.sales)) { $notes[$p.id] = "$q below market: not bought out, $(SalesTxt $p.sales)"; continue }
             if ($q -gt [Math]::Max(1, [Math]::Floor($p.sales[1]))) { $notes[$p.id] = "$q below market: not bought out, more than a day of sales ($(SalesTxt $p.sales))"; continue }
@@ -129,6 +138,13 @@ if ($Draft) {
     $vendMin = SetNum 'vendorMinProfit' 50; if ($vendMin -eq 200) { $vendMin = 50 }
     $minRoi = (SetNum 'minRoi' 15) / 100; $snipePct = (SetNum 'snipePct' 70) / 100; $maxUnit = SetNum 'maxBuyUnit' 0
     $canDE = [bool]$d.char['canDE']
+    # a deal must earn this much per press. Stackable items: 2 presses to buy all of them, 1 to post; the others are one auction
+    # per item and press, and what is resold or disenchanted takes a second press each (same rule in game, Trade.lua WorthClicks)
+    $perPress = SetNum 'minPerPress' 200
+    function OneByOne($i, $e) {
+        if ($i -and $null -ne $i['stack']) { return [int]$i['stack'] -le 1 }
+        $e -and [double]$e['n'] -gt 1 -and [double]$e['n'] -eq [double]$e['q']   # every listing is a single item
+    }
     # units listed below the market value, bought ones included. The ladder has only the 8 cheapest prices: when all of them are
     # below market, the units beyond it count as below market too
     function BelowMarket($e, $tiers, $mkt) {
@@ -137,7 +153,7 @@ if ($Draft) {
         if ($last -lt $mkt -and [double]$e['q'] -gt $all) { $below += [double]$e['q'] - $all }
         $below
     }
-    $chk = [ordered]@{ scanned = 0; priced = 0; snipe = 0; de = 0; vendor = 0; deGear = 0; slow = 0; wall = 0 }
+    $chk = [ordered]@{ clicks = 0; scanned = 0; priced = 0; snipe = 0; de = 0; vendor = 0; deGear = 0; slow = 0; wall = 0 }
     if ($scan -and $scan['items']) {
         foreach ($k in $scan['items'].Keys) {
             $id = [int]$k; $chk.scanned++
@@ -163,12 +179,17 @@ if ($Draft) {
             $capDay = if ($sv) { [Math]::Max(1, [Math]::Floor($sv[1])) } else { 0 }
             $tiers = @(foreach ($m in [regex]::Matches([string]$scan['items'][$k]['ladder'], '(\d+):(\d+)')) { , @([double]$m.Groups[1].Value, [int]$m.Groups[2].Value) })
             $best = $null
+            $single = OneByOne $i $scan['items'][$k]
             foreach ($use in $uses.Keys) {
+                $each = if ($single) { $perPress * $(if ($use -eq 'vendor') { 1 } else { 2 }) } else { 0 }
+                $all = if ($single) { 0 } else { $perPress * $(if ($use -eq 'vendor') { 2 } else { 3 }) }
+                $tooLittle = $false
                 $a = @{ use = $use; q = 0; gain = 0; spend = 0; top = 0 }
                 foreach ($t in $tiers) {
                     if ($maxUnit -gt 0 -and $t[0] -gt $maxUnit) { break }
                     $pu = & $uses[$use] $t[0]
                     if ($pu -le 0) { break }
+                    if ($pu -lt $each) { $tooLittle = $true; break }
                     $n3 = $t[1]
                     if ($use -eq 'snipe') { if ($a.q -ge $capDay) { break }; $n3 = [Math]::Min($n3, $capDay - $a.q) }   # a day of sales at most
                     $a.q += $n3; $a.gain += $pu * $n3; $a.spend += $t[0] * $n3; $a.top = $t[0]
@@ -179,6 +200,8 @@ if ($Draft) {
                     $a.wall = $a.q -gt 0 -and (BelowMarket $scan['items'][$k] $tiers $mkt) -gt $capDay
                 }
                 $ok = if ($use -eq 'vendor') { $a.gain -ge $vendMin } else { $a.gain -ge $minProfit -and $a.gain -ge $a.spend * $minRoi }
+                if ($ok -and $a.gain -lt $all) { $ok = $false; $tooLittle = $true }
+                if ($tooLittle -and -not $ok) { $chk.clicks++ }
                 if ($a.wall) { if ($ok) { $chk.wall++ }; continue }
                 if ($a.q -gt 0 -and $ok -and (-not $best -or $a.gain -gt $best.gain)) { $best = $a }
             }
@@ -196,6 +219,7 @@ if ($Draft) {
         foreach ($e in @($scan['endingDeals'].Values)) {
             if (-not $e['id'] -or -not $e['var']) { continue }
             $endings++
+            if ([double]$e['profit'] -lt [int]$e['qty'] * 2 * $perPress) { $chk.clicks++; continue }
             $id = [int]$e['id']; $q = [int]$e['qty']; $dq = Deposit $d $id $q
             $end = if ($d.db['endings'] -and $d.db['endings']['names']) { $d.db['endings']['names'][[string]$e['var']] }
             $opts += [pscustomobject]@{ id = $id; q = $q; cost = [double]$e['cost'] + $dq; need = [double]$e['max'] * $q + $dq; gain = [double]$e['profit'];
@@ -217,6 +241,7 @@ if ($Draft) {
     $drafted = New-Object System.Collections.Generic.List[object]
     foreach ($p in $posts) {
         if (-not $postOk[$p.id]) { $rows += [pscustomobject]@{ item = $p.name; qty = $p.qty; value = Fmt ($p.market * $p.qty); decision = "SKIPPED: deposit about $(Fmt $p.dep) does not fit the budget" }; continue }
+        if ($hold[$p.id]) { $rows += [pscustomobject]@{ item = $p.name; qty = $p.qty; value = Fmt ($p.market * $p.qty); decision = "kept for now: $($hold[$p.id]) listed at less than half of market, more than a day of sales [$(SalesTxt $p.sales)]" }; continue }
         $dec = 'post at market'
         if ($buys[$p.id]) {
             $o = $buys[$p.id]
@@ -251,6 +276,7 @@ if ($Draft) {
         if ($scan['ends']) { "  good endings (gear like 'of the Bear' listed far below the same item with the same ending): $endings found; endings read for $($scan['ends']['read']) of $($scan['ends']['gear']) gear listings" }
         else { '  good endings: not checked, this scan was made by an addon older than 1.11.0 (Scan market again)' }
         "  merchant buys (listed below what a merchant pays): $($chk.vendor) found"
+        "  not worth the clicking (under $(Fmt $perPress) per press): $($chk.clicks)"
         "  rules: at least $(Fmt $minProfit) and $([int]($minRoi * 100))% profit per deal (merchant buys: $(Fmt $vendMin)); best profit per gold first, while the budget lasts."
         "  taken: $($deals.Count) deal(s), spend $(Fmt $dealSpend), profit about $(Fmt $dealGain)$(if ($dealSkip) { "; $dealSkip more did not fit the budget" })."
     }

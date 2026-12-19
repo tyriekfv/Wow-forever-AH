@@ -57,7 +57,7 @@ $pj = Join-Path $tmp 'plan.json'
 '[ { "a": "buy", "id": 2318, "qty": 20, "max": "60s", "use": "resell", "value": "1g", "why": "Leather is \"cheap\"" },
    { "a": "post", "id": 4306, "qty": 20, "price": 2100, "floor": "15s", "clear": false }, { "a": "cancel", "id": 4306 } ]' | Set-Content $pj -Encoding ASCII
 $out = Run 'query\plan.ps1' @('-Steps', $pj, '-Note', 'test', '-File', $gl, '-Settings', $ks, '-AddonDir', $addonDir)
-CheckMatch 'plan: summary with spend, deposits and gold' $out 'PLAN: 3 step\(s\) written .*buy 1, post 1, cancel 1, vendor 0\); buys spend at most 12g00s \+ deposits about 9s90c, of 102g67s gold \(Tester-\)'
+CheckMatch 'plan: summary with spend, deposits and gold' $out 'PLAN: 3 step\(s\) written .*buy 1, post 1, cancel 1, vendor 0\); buys spend at most 12g00s \+ deposits about 19s80c, of 102g67s gold \(Tester-\)'
 if (-not (Test-Path (Join-Path $addonDir 'Plan.lua'))) { Write-Host ($out -join "`n") }
 $plan = Get-Content (Join-Path $addonDir 'Plan.lua') -Raw
 CheckMatch 'plan: budget = gold' $plan 'budget = 1026750,'
@@ -94,11 +94,27 @@ CheckMatch 'draft: snipes checked' $out 'snipes \(at or below 70% of market, res
 CheckMatch 'draft: nothing hidden under a wall of listings here' $out '; 0 look cheap but more than a day of sales is listed below market'
 CheckMatch 'draft: disenchant checked' $out 'disenchant buys \(green-epic gear below its TSM disenchant value\): 1 found of 1 gear'
 CheckMatch 'draft: merchant buys checked' $out 'merchant buys \(listed below what a merchant pays\): 1 found'
-CheckMatch 'draft: deals taken' $out 'taken: 3 deal\(s\), spend 2g92s, profit about 3g32s'
-CheckMatch 'draft: deal row' $out 'Iron Bar\s+10\s+2g00s\s+2g73s\s+snipe'
+CheckMatch 'draft: deals taken' $out 'taken: 3 deal\(s\), spend 2g92s, profit about 3g30s'
+CheckMatch 'draft: deal row' $out 'Iron Bar\s+10\s+2g00s\s+2g72s\s+snipe'
 Check 'draft: steps (posts with buyouts, deals, then merchant)' (($dr | ForEach-Object { "$($_.a):$($_.id)" }) -join ',') 'post:2592,buy:2318,post:2318,post:4306,buy:2996,buy:3575,buy:9999,vendor:2589'
 # gear with random endings: a scan of addon 1.11.0, with one cheap "of the Bear" found by the addon
 CheckMatch 'draft: an older scan says nothing about endings' $out 'good endings: not checked, this scan was made by an addon older than 1\.11\.0'
+# 150 Silk below half of market, more than the 100 sold a day: it waits in the bags
+$gl3 = Join-Path $tmp 'trade-wall.lua'; $dj3 = Join-Path $tmp 'draft-wall.json'
+[IO.File]::WriteAllText($gl3, [IO.File]::ReadAllText($gl).Replace('"1900:500,2100:40"', '"900:150,2100:40"'))
+$out3 = Run 'query\plan.ps1' @('-Draft', '-File', $gl3, '-Out', $dj3, '-Settings', $ks)
+CheckMatch 'draft: a wall far below market: kept for now' $out3 'Silk Cloth\s+20\s+4g00s\s+kept for now: 150 listed at less than half of market, more than a day of sales'
+Check 'draft: no step for it, the others stay' (@(Get-Content $dj3 -Raw | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.a -eq 'post' } | ForEach-Object { $_.id }) -join ',') '2592,2318'
+# a writ: one auction each, 5s25c each for two presses pays, 3s50c doesn't; a stack must earn 2s a press in all
+function Clicks([string]$ladder, [int]$n, [int]$q) {
+    $t = [IO.File]::ReadAllText($gl).Replace('[2447] = { ["ladder"] = "90:20" },', "[2447] = { [`"ladder`"] = `"90:20`" }, [7010] = { [`"ladder`"] = `"$ladder`", [`"n`"] = $n, [`"q`"] = $q },")
+    $t = $t.Replace('[2447] = { ["name"]', '[7010] = { ["name"] = "Cheap Writ", ["market"] = 1000, ["saleRate"] = 0.5, ["soldDay"] = 20 }, [2447] = { ["name"]')
+    $f = Join-Path $tmp 'trade-clicks.lua'; [IO.File]::WriteAllText($f, $t)
+    Run 'query\plan.ps1' @('-Draft', '-File', $f, '-Out', $dj3, '-Settings', $ks)
+}
+CheckMatch 'draft: one by one, only those worth two presses' (Clicks '425:3,600:4' 7 7) 'Cheap Writ\s+3\s+12s75c\s+15s75c\s+snipe'
+CheckMatch 'draft: the same as a stack takes them all' (Clicks '425:3,600:4' 2 7) 'Cheap Writ\s+7\s+36s75c\s+29s75c\s+snipe'
+CheckMatch 'draft: not worth the clicking is counted' (Clicks '600:4' 4 4) 'not worth the clicking \(under 2s00c per press\): 1'
 $gl2 = Join-Path $tmp 'trade-endings.lua'; $dj2 = Join-Path $tmp 'draft-endings.json'
 $txt = [IO.File]::ReadAllText($gl)
 $txt = $txt.Replace('["latest"] = {', '["latest"] = { ["ends"] = { ["gear"] = 40, ["read"] = 39 }, ["endingDeals"] = { { ["id"] = 7001, ["var"] = "12001", ["qty"] = 1, ["max"] = 350, ["value"] = 9000, ["profit"] = 8110, ["cost"] = 350, ["a"] = "buy" } },')

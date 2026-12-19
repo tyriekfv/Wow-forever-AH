@@ -170,7 +170,7 @@ function ns.EndingDeals(scan, minProfit, minRoi, sells)
                     value = math.min(value, ns.EndingValue(id, key) or value)
                     value = math.floor(Cap(id, value))
                     local most = math.min(k, ns.MAX_SAME_ENDING - Held(id, key), math.max(1, math.floor(perDay or 1)))
-                    local net = value * (1 - ns.AH_CUT) - vendor * 0.3   -- about one deposit
+                    local net = value * (1 - ns.AH_CUT) - vendor * 0.2   -- about one deposit (8 h)
                     local qty, cost, top = 0, 0, 0
                     for i = 1, most do
                         local p = prices[i]

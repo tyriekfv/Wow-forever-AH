@@ -85,6 +85,10 @@ The user trades in **CraftAdvisor's auction house window** (addon 1.10.0), which
 
 **Selling rule (decided with the user 2026-12-18): never undercut.** Everything is posted at the market price (TSM market value, or the plan's `price`). When other players list below that price, either **buy them all out and then post at market** (if feasible), or **post at market anyway**. Feasible = every unit below market can be bought (gear: one per auction), reselling them all still gains after the 5% cut at **min(market, TSM region sale average)**, i.e. what buyers really pay (agreed 2026-12-18, 2.8.1 / addon 1.9.2; the post itself stays at market), and the whole buyout fits the budget. The game re-checks this live before every post.
 
+**Presses (addon 1.13.0, decided with the user 2026-12-18):** stackable items are bought all at once (2 presses: price, confirm) and posted in 1; writs, gear and other unstackable items are one auction per item and press. A deal must earn `minPerPress` (2s) for every press it takes, the posts included. The queue shows a Presses column; tell the user presses, not just quantities. **After a new scan** the addon removes buys of an older plan that no longer pay (or have too many listed below market) and shrinks the others to what is still listed; buys with `use` keep stay.
+
+**Posting time and waiting (addon 1.12.0, decided with the user 2026-12-18):** posts run **24 h** while that deposit is at most 5% of the price, else 8 h (mostly gear). The game's times are 1 = 2 h, 2 = 8 h, 3 = 24 h. **Not posted for now:** when more than a day of sales is listed at less than half of market and can't be bought out, the item stays in the bags (the draft says `kept for now`); gear with an ending is exempt. In the first real batches 1 of 16 writs sold behind such walls, 11 of 16 after the cheap ones were bought out.
+
 What fills the queue:
 - **in game, without Claude:** "Find deals" (runs by itself after every Scan market): snipes (at or below `snipePct`% of the TSM market value, resold at market), disenchant buys (gear below its TSM disenchant value; only if the character knows Disenchant), below-vendor buys. "Check my auctions": cheaper listings below market are bought out when feasible; own auctions more than 5% above market are cancelled and reposted at market. "Post resale items" queues what was bought to resell, plus enchanting mats.
 - **from Claude: a plan that can be completed in full.**
@@ -101,7 +105,7 @@ What fills the queue:
 
 **Gold:** `& "$q\gold.ps1" [-Days 7]` shows gold now, earned / spent per day, by kind (snipe / disenchant / vendor-flip / plan buys, AH deposits, mail = AH sales, merchants, other), and what the queue bought but hasn't sold yet (with average price paid). The ledger is in game since addon 1.6.0 and reaches disk on Reload.
 
-Settings (CraftAdvisorDB.settings, defaults in Core.lua): `minProfit` 50s, `vendorMinProfit` 2s, `snipePct` 70, `maxBuyUnit` 0 (no cap), `maxDeals` 100, `budgetPct` 90 (or `budget` copper) for deals per AH visit; deals are taken by profit per gold spent, best first, `postDuration` 2 (24 h).
+Settings (CraftAdvisorDB.settings, defaults in Core.lua): `minProfit` 50s, `vendorMinProfit` 2s, `minPerPress` 2s, `snipePct` 70, `maxBuyUnit` 0 (no cap), `maxDeals` 100, `budgetPct` 90 (or `budget` copper) for deals per AH visit; deals are taken by profit per gold spent, best first, `postDuration` 3 (longest posting time: 1 = 2 h, 2 = 8 h, 3 = 24 h; 8 h when the 24 h deposit is above 5% of the price).
 
 ## Never
 - Never present the sales estimate as exact counts: it is "≈ N sold" (only `certain` is exact, for commodities).

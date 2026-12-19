@@ -78,7 +78,7 @@ M.items = {}
 function GetItemInfo(id)
     local i = M.items[tonumber(id)]
     if not i then return nil end
-    return i.name, "|Hitem:" .. id .. "|h[" .. i.name .. "]|h", i.quality or 1, 1, 1, "", "", 20, "", 0, i.sell or 0, i.classID or 7, i.sub or 0, i.bind or 0
+    return i.name, "|Hitem:" .. id .. "|h[" .. i.name .. "]|h", i.quality or 1, 1, 1, "", "", i.commodity and 20 or 1, "", 0, i.sell or 0, i.classID or 7, i.sub or 0, i.bind or 0
 end
 
 -- bags: M.bags[bag][slot] = { id, count }
@@ -127,8 +127,8 @@ C_AuctionHouse = {
     PlaceBid = function(a, amount) call("PlaceBid", a, amount) end,
     PostCommodity = function(loc, dur, n, unit) call("PostCommodity", loc.bag, loc.slot, dur, n, unit) end,
     PostItem = function(loc, dur, n, bid, buyout) call("PostItem", loc.bag, loc.slot, dur, n, buyout) end,
-    CalculateCommodityDeposit = function() return 150 end,
-    CalculateItemDeposit = function() return 150 end,
+    CalculateCommodityDeposit = function(_, dur) return M.Deposit(dur) end,
+    CalculateItemDeposit = function(loc, dur) assert(loc.bag, "item location"); return M.Deposit(dur) end,
     CancelAuction = function(a) call("CancelAuction", a) end,
     QueryOwnedAuctions = function() end,
     CloseAuctionHouse = function() M.Fire("AUCTION_HOUSE_CLOSED") end,
@@ -136,6 +136,8 @@ C_AuctionHouse = {
     GetOwnedAuctionInfo = function(i) local o = M.owned[i]; return o and { auctionID = o[1], itemKey = { itemID = o[2] }, quantity = o[3], buyoutAmount = o[4], itemLink = o[5], status = 0 } end,
 }
 M.searches = {}
+M.deposit8 = 50   -- deposit for 8 h; like the game 2 h costs a quarter, 24 h three times that
+M.Deposit = function(dur) return M.deposit8 * ({ 0.25, 1, 3 })[dur] end
 -- full scan: M.replicate[i] = { name, count, buyout, owner, id, link }; a listing with .late has no link until it was asked for
 M.replicate = {}
 C_AuctionHouse.ReplicateItems = function() C_Timer.After(1, function() M.Fire("REPLICATE_ITEM_LIST_UPDATE") end) end

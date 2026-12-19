@@ -105,7 +105,7 @@ check("the buyout used the deals budget", ns.spent == 65000, ns.spent)
 check("post ready at the market price, not undercut", ns.trade.text:find("POST 18 x Light Leather") and ns.trade.text:find("market 10000"), ns.trade.text)
 ns.TradeNext()
 local c = M.Last()
-check("PostCommodity with 18 at 1g, 24 h", c[1] == "PostCommodity" and c[5] == 18 and c[6] == 10000 and c[4] == 2, c[1])
+check("PostCommodity with 18 at 1g, 24 h", c[1] == "PostCommodity" and c[5] == 18 and c[6] == 10000 and c[4] == 3, c[4])
 M.bags[0][1] = nil
 M.Fire("AUCTION_HOUSE_AUCTION_CREATED", 555); M.Run(1)
 check("posted: the 10 bought out wait in the mail to be posted", #q.steps == 1 and q.steps[1].qty == 10 and ns.trade.text:find("mailbox"), #q.steps)
@@ -119,6 +119,23 @@ ns.TradePrepare(); M.Run(5)
 check("500 cheaper is more than a day of sales: post at market 20s, with the reason", ns.trade.text:find("POST 20 x Silk Cloth") and ns.trade.text:find("market 2000")
     and ns.trade.text:find("not bought out: 500 is more than a day of sales"), ns.trade.text)
 check("no buy step added", #q.steps == 1 and q.steps[1].a == "post")
+M.deposit8 = 3000   -- 24 h would cost 90s of a 4g post
+ns.TradePrepare(); M.Run(5)
+check("a big deposit: 8 h, and the window says so", ns.trade.text:find("for 8 h, deposit 3000") ~= nil, ns.trade.text)
+M.deposit8 = 50; ns.TradePrepare(); M.Run(5)
+check("a small deposit: 24 h", ns.trade.text:find("for 24 h, deposit 150") ~= nil, ns.trade.text)
+M.listings[4306] = { { 900, 100 }, { 1900, 50 }, { 2100, 40 } }
+ns.TradePrepare(); M.Run(5)
+check("a day of sales below half of market, no more: still posted", ns.trade.text:find("POST 20 x Silk Cloth") ~= nil, ns.trade.text)
+M.listings[4306] = { { 900, 101 }, { 2100, 40 } }
+ns.TradePrepare(); M.Run(5)
+check("more than a day of sales below half of market: kept in the bags", #q.steps == 0 and M.Printed("101 listed at less than half of market"), #q.steps)
+CraftAdvisorDB.settings.tradeV, CraftAdvisorDB.settings.postDuration = 2, 2
+check("the saved old posting time moves to 24 h once", ns.Settings().postDuration == 3)
+CraftAdvisorDB.settings.postDuration = 2
+check("... a later choice of 8 h stays", ns.Settings().postDuration == 2)
+CraftAdvisorDB.settings.postDuration = 3
+table.insert(q.steps, { a = "post", id = 4306, qty = 20, src = "resell" })
 M.listings[4306] = { { 1, 1 }, { 2100, 40 } }
 ns.TradePrepare(); M.Run(5)
 check("a 1c troll listing is bought out, not followed down", q.steps[1].a == "buy" and q.steps[1].max == 1, q.steps[1].a)
@@ -155,14 +172,14 @@ q.steps = {}; M.bags[0][2] = nil; q.planBudget = 0
 io.write("deals from the market scan\n")
 M.spells[13262] = true   -- can disenchant
 CraftAdvisorDB.market = { latest = { time = M.now, items = {
-    [2589] = { ladder = "5:40,20:100", q = 140, n = 10, med = 12 },          -- 5c < vendor 13c: 40 x 8c = 3s20c profit
+    [2589] = { ladder = "5:60,20:100", q = 160, n = 10, med = 12 },          -- 5c < vendor 13c: 60 x 8c = 4s80c profit, 2 presses
     [9999] = { ladder = "9000:1,25000:3", q = 4, n = 4, med = 25000 },         -- DE 15000*0.95 - 9000 = 5250 profit
     [4306] = { ladder = "900:30,2100:200", q = 230, n = 20, med = 2100 },      -- snipe: 900 <= 70% of 2000, profit 1000/u * 30
 } } }
 ns.FindDeals()
 local srcs = {}
 for _, s in ipairs(q.steps) do srcs[s.src] = s end
-check("vendor deal: 40 Linen at max 5c", srcs.vendor and srcs.vendor.id == 2589 and srcs.vendor.qty == 40 and srcs.vendor.max == 5)
+check("vendor deal: 60 Linen at max 5c", srcs.vendor and srcs.vendor.id == 2589 and srcs.vendor.qty == 60 and srcs.vendor.max == 5)
 check("disenchant deal: 1 Green Sword at max 90s", srcs.de and srcs.de.id == 9999 and srcs.de.qty == 1 and srcs.de.max == 9000)
 check("snipe deal: 30 Silk at max 9s, to resell", srcs.snipe and srcs.snipe.id == 4306 and srcs.snipe.qty == 30 and srcs.snipe.use == "resell")
 check("deals sorted by profit per gold (vendor 160% first, then snipe, then DE)",
@@ -200,6 +217,52 @@ check("market 20s but buyers pay 10s: 9s is not a snipe", not Silk("900:30,2100:
 check("... 5s is, with the profit at the price really paid", math.abs(((Silk("500:30,2100:200", 230) or {}).profit or 0) - 30 * 450) < 1)
 tsm.DBRegionSaleAvg = nil
 check("sales data saved for the plan", ns.SalesOf(4306) == 0.5 and select(2, ns.SalesOf(4306)) == 100)
+
+io.write("deals must be worth their clicks; an old plan is checked against a new scan\n")
+M.items[7010] = { name = "Cheap Writ", sell = 1 }
+tsm.DBMarket[7010], tsm.DBRegionSaleRate[7010], tsm.DBRegionSoldPerDay[7010] = 600, 0.5, 20
+local scan, oldItems = CraftAdvisorDB.market.latest, CraftAdvisorDB.market.latest.items
+local function Writ(ladder)
+    q.steps = {}; scan.items = { [7010] = { ladder = ladder, q = 9, n = 9, med = 600 } }
+    ns.FindDeals(true); return q.steps[1]
+end
+check("one by one: 1s70c each for two presses is not worth it", not Writ("400:9"))
+local w = Writ("50:5,175:2,180:2")
+check("one by one: only the ones that earn 2s a press", w and w.qty == 5 and w.max == 50, w and w.qty)
+check("presses: 5 for the writs, 2 for a stack of 441, 1 to post it", ns.Presses(w) == 5 and ns.Presses({ a = "buy", id = 2318, qty = 441 }) == 2
+    and ns.Presses({ a = "post", id = 2318, qty = 441 }) == 1)
+scan.items = { [2589] = { ladder = "5:40,20:100", q = 140, n = 10, med = 12 } }; q.steps = {}; ns.FindDeals(true)
+check("a stack for 3s20c in two presses: left out", #q.steps == 0, #q.steps)
+local function Plan(id, qty, max, use) return { a = "buy", id = id, qty = qty, max = max, use = use, value = 2000, src = "plan", plan = true } end
+local made, T0 = q.planMade, ns.trade.phase
+scan.items = { [4306] = { ladder = "900:30,2100:200", q = 230, n = 20, med = 2100 }, [2318] = { ladder = "9470:10,12000:5", q = 15, n = 3, med = 9470 },
+    [7010] = { ladder = "50:30,700:5", q = 35, n = 35, med = 50 } }
+local function Steps() return { Plan(4306, 80, 900, "resell"), Plan(2318, 10, 9470, "resell"), Plan(9999, 1, 9000, "resell"), Plan(7010, 5, 50, "resell"), Plan(10940, 5, 100, "keep") } end
+q.steps, q.planMade = Steps(), scan.time - 60
+ns.trade.phase = "idle"; ns.FindDeals(true)
+check("old plan: what pays shrinks to what is listed, no deal for it twice; the rest goes, buys to keep stay",
+    #q.steps == 2 and q.steps[1].id == 4306 and q.steps[1].qty == 30 and q.steps[1].src == "plan" and q.steps[2].id == 10940, #q.steps)
+check("old plan: the chat says why", M.Printed("none listed at or below") and M.Printed("no longer pays") and M.Printed("too many are listed below market"))
+q.steps, q.planMade = Steps(), scan.time + 60
+ns.FindDeals(true)
+check("a plan newer than the scan is left alone", #q.steps >= 5 and q.steps[1].qty == 80, #q.steps)
+scan.items, q.planMade, q.steps = oldItems, made, {}
+M.Run(10)
+
+io.write("a dropped search is sent again soon\n")
+M.bags[0][2] = { 4306, 20 }; M.listings[4306] = { { 2100, 40 } }
+q.steps = { { a = "post", id = 4306, qty = 20, src = "resell" } }
+local realSearch, dropped = M.Search, 0
+M.Search = function(key) if dropped < 1 then dropped = dropped + 1; M.Fire("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") else realSearch(key) end end
+ns.TradePrepare(); M.Run(5)
+check("dropped once: ready within 5 s, not 12", dropped == 1 and ns.trade.phase == "ready", ns.trade.text)
+M.Search = function() dropped = dropped + 1; M.Fire("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") end
+local d0 = dropped
+ns.TradePrepare(); M.Run(60)
+check("dropped again and again: it slows down to one try in 10 s", dropped - d0 >= 5 and dropped - d0 <= 9, dropped - d0)
+M.Search = realSearch; M.Run(15)
+check("... and goes on when the AH answers", ns.trade.phase == "ready", ns.trade.text)
+q.steps = {}; M.bags[0][2] = nil
 
 io.write("gear buyout (one press, confirmed by the money leaving)\n")
 q.steps = { { a = "buy", id = 9999, qty = 1, max = 9000, src = "de", use = "de" } }
@@ -326,9 +389,11 @@ Only({ a = "post", id = 7001, qty = 2, price = 2500, src = "plan", plan = true }
 check("post: one step per ending", #q.steps == 2 and q.steps[1].var == BEAR and q.steps[2].var == WHALE, #q.steps)
 ns.TradeNext()
 local c = M.Last()
+check("gear: 24 h when the deposit is small", c[4] == 3, c[4])
 check("post: the Bear gloves at 90s from their own slot", c[1] == "PostItem" and c[2] == 3 and c[3] == 2 and c[6] == 9000, c[6])
 M.bags[3][2] = nil; M.Fire("AUCTION_HOUSE_AUCTION_CREATED"); M.Run(10); ns.TradeNext()
 c = M.Last()
+check("gear: 8 h when 24 h costs over 5% of the price", c[4] == 2, c[4])
 check("post: the Whale gloves at 9s", c[1] == "PostItem" and c[3] == 1 and c[6] == 900, c[6])
 M.bags[3][1] = nil; M.Fire("AUCTION_HOUSE_AUCTION_CREATED"); M.Run(5)
 

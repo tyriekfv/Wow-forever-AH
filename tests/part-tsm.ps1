@@ -36,7 +36,7 @@ $tc = [pscustomobject]@{ wowPath = $tw; dataDir = $td; tsmRealm = ''; faction = 
 $tg = Join-Path $tmp 'tsm.lua'
 "CraftAdvisorDB = { [`"pricesUpdated`"] = 1, [`"chars`"] = { [`"T-`"] = { [`"money`"] = 100000, [`"bagsScanned`"] = $now, [`"bags`"] = { [2318] = 3 } } },
   [`"items`"] = { [2318] = { [`"name`"] = `"Light Leather`", [`"vendorSell`"] = 15, [`"market`"] = 1, [`"de`"] = 7 }, [5] = { [`"market`"] = 33 } },
-  [`"market`"] = { [`"latest`"] = { [`"time`"] = $now, [`"items`"] = { [3575] = { [`"ladder`"] = `"20:4,160:1`" }, [7777] = { [`"ladder`"] = `"1000000000:1`" } } } } }" | Set-Content $tg -Encoding ASCII
+  [`"market`"] = { [`"latest`"] = { [`"time`"] = $now, [`"items`"] = { [3575] = { [`"ladder`"] = `"20:14,160:1`" }, [7777] = { [`"ladder`"] = `"1000000000:1`" } } } } }" | Set-Content $tg -Encoding ASCII
 $tb = Read-LuaSavedVar $tg 'CraftAdvisorDB'; $m = Merge-WfPrices $tb $tc; $i = $tb['items']
 Check 'merge: app prices replace the saved ones, other fields stay' "$($i['2318']['market']) $($i['2318']['ah']) $($i['2318']['de']) $($i['2318']['name']) $($i['2318']['vendorSell'])" '10000 400 7 Light Leather 15'
 Check 'merge: an item the app does not know keeps its saved price' $i['5']['market'] 33
@@ -47,7 +47,7 @@ $ts = Join-Path $tmp 'tsm-settings.json'; $tc | ConvertTo-Json | Set-Content $ts
 $out = Run 'query\plan.ps1' @('-Draft', '-File', $tg, '-Out', $dj, '-Settings', $ts)
 CheckMatch 'draft: says which TSM prices it used' $out 'Prices: TSM app data Normal-Alliance, .* \(1 h old\); market scan'
 CheckMatch 'draft: the whole scan is priced from the app data' $out '2 item\(s\) in the scan, 2 with a TSM market value'
-CheckMatch 'draft: a merchant buy found through the client item data' $out 'Iron Bar\s+4\s+80c\s+1s20c\s+buy to sell to a merchant'
+CheckMatch 'draft: a merchant buy found through the client item data' $out 'Iron Bar\s+14\s+2s80c\s+4s20c\s+buy to sell to a merchant'
 
 # snipes: Iron Bar, 20 sold a day, market 50s
 Write-Host 'plan.ps1 (what is a snipe)'
@@ -58,7 +58,7 @@ function Snipe([string]$ladder, [int]$q, [string]$extra = '') {
     Run 'query\plan.ps1' @('-Draft', '-File', $tg, '-Out', $dj, '-Settings', $ks)
 }
 $ks = Join-Path $tmp 'own-settings.json'; '{ "wowPath": "", "dataDir": "" }' | Set-Content $ks -Encoding ASCII
-CheckMatch 'snipe: few others below market' (Snipe '2000:10,4900:5,6000:9' 24) 'Iron Bar\s+10\s+2g00s\s+2g73s\s+snipe'
+CheckMatch 'snipe: few others below market' (Snipe '2000:10,4900:5,6000:9' 24) 'Iron Bar\s+10\s+2g00s\s+2g72s\s+snipe'
 CheckMatch 'snipe: a wall still below market would sell first' (Snipe '2000:10,4900:30,6000:9' 49) '0 found; .*; 1 look cheap but more than a day'
 CheckMatch 'snipe: units beyond the 8 known prices count when those are all below market' (Snipe '2000:10,4900:5' 400) '0 found; .*; 1 look cheap but'
 # 10 at 10s + 10 at 30s = 4g, but the step may pay 30s for each: 6g must be free, with 5g the deal is left out
@@ -68,7 +68,7 @@ CheckMatch 'draft -> plan: several price tiers, accepted as drafted' (Run 'query
 CheckMatch 'draft: a deal that only fits at the listed prices is left out' (Run 'query\plan.ps1' @('-Draft', '-Reserve', '95g', '-File', $tg, '-Out', $dj, '-Settings', $ks)) 'taken: 0 deal\(s\), .*1 more did not fit'
 $out = Snipe '2000:10,6000:9' 19 '["saleAvg"] = 2500'
 CheckMatch 'snipe: buyers pay 25s, so 20s is not cheap whatever the market value says' $out '0 found; .*; 0 look cheap'
-CheckMatch 'snipe: profit at the price really paid' (Snipe '1000:10,6000:9' 19 '["saleAvg"] = 2500') 'Iron Bar\s+10\s+1g00s\s+1g36s\s+snipe'
+CheckMatch 'snipe: profit at the price really paid' (Snipe '1000:10,6000:9' 19 '["saleAvg"] = 2500') 'Iron Bar\s+10\s+1g00s\s+1g34s\s+snipe'
 
 # the same check for buyouts: 5 bars in the bags to post at 50s, 10 listed at 30s by others
 Write-Host 'plan.ps1 (buyouts at what buyers really pay)'
@@ -79,4 +79,4 @@ function Buyout([string]$extra) {
 }
 CheckMatch 'buyout: pays at market' (Buyout '') 'Iron Bar\s+5\s+2g50s\s+buy out 10 below market for 3g00s'
 CheckMatch 'buyout: buyers pay 25s, so it would lose; still posted at market' (Buyout '["saleAvg"] = 2500') 'Iron Bar\s+5\s+2g50s\s+post at market \(10 below market: buyout would not pay, buyers really pay 25s00c\)'
-CheckMatch 'buyout: a sale average above market changes nothing' (Buyout '["saleAvg"] = 9000') 'buy out 10 below market for 3g00s .gain about 1g73s'
+CheckMatch 'buyout: a sale average above market changes nothing' (Buyout '["saleAvg"] = 9000') 'buy out 10 below market for 3g00s .gain about 1g72s'

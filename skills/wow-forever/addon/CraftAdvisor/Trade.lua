@@ -58,6 +58,23 @@ local function Remove(step)
     local steps = Q().steps
     for i, s in ipairs(steps) do if s == step then table.remove(steps, i); return end end
 end
+-- how many presses a step takes. Stackable items are bought in one go (press for the price, press to confirm) and posted in
+-- one; everything else is one auction per item and press. nil while the game hasn't loaded the item
+local function Stackable(id) local n = select(8, GetItemInfo(id)); if n then return n > 1 end end
+function ns.Presses(s)
+    if s.a == "cancel" then return 1 end
+    local stack = Stackable(s.id)
+    if stack == nil then return end
+    return stack and (s.a == "buy" and 2 or 1) or (s.qty or 1)
+end
+local function PerPress() return tonumber(Settings().minPerPress) or 200 end
+-- the profit a buy needs to be worth its clicks: { per unit (one by one), in all (stackable) }. What is resold is posted too,
+-- what is disenchanted takes a click each, what a merchant buys is sold with one button
+local function WorthClicks(id, use)
+    if Stackable(id) == false then return PerPress() * (use == "vendor" and 1 or 2), 0 end
+    return 0, PerPress() * (use == "vendor" and 2 or 3)
+end
+
 local BagCount
 -- a post step waiting for items that come by mail (bought, or cancelled) is parked until they are in the bags
 -- a post of items that come by mail (bought, or a cancelled auction) waits while none of them are in the bags;
@@ -190,6 +207,8 @@ local function Search(id, cb)
     end
     c.send = function()
         if S.cur ~= c then return end
+        c.turn = (c.turn or 0) + 1   -- timeouts of earlier sends don't count any more
+        local turn = c.turn
         if not ns.ahOpen then return c.finish(nil, "AH closed") end
         -- the server ignores searches for an item whose key info isn't cached yet; asking starts the loading
         if not AH.GetItemKeyInfo(c.key) then
@@ -197,12 +216,12 @@ local function Search(id, cb)
             return C_Timer.After(0.2, c.send)
         end
         gate(function()
+            if c.turn ~= turn then return end
             c.sent = true
-            local try = c.tries
             -- true: our own auctions get their own rows, so they never hide other players' at the same price
             local query = c.gear and not c.again and AH.SendSellSearchQuery or AH.SendSearchQuery
             query(c.key, { { sortOrder = ORDER, reverseSort = false } }, true)
-            C_Timer.After(SEARCH_TIMEOUT, function() if S.cur == c and c.tries == try and not c.got then c.retry() end end)
+            C_Timer.After(SEARCH_TIMEOUT, function() if S.cur == c and c.turn == turn and not c.got then c.retry() end end)
         end)
     end
     c.retry = function()
@@ -212,6 +231,15 @@ local function Search(id, cb)
         c.send()
     end
     c.send()
+end
+
+-- the AH dropped a message as "too fast" (often the search right after a purchase): wait 2 s, twice as long each time it
+-- happens again (10 s at most), and send our search again at once instead of waiting for its timeout
+local function OnDropped()
+    S.drops = math.min((S.drops or 0) + 1, 4)
+    S.backoff = GetTime() + math.min(10, 2 ^ S.drops)
+    local c = S.cur
+    if c and c.sent and not c.got then c.sent = false; c.send() end
 end
 
 local function OnSearchResults(isCommodity, ref)
@@ -247,7 +275,7 @@ local function OnSearchResults(isCommodity, ref)
         end
     end
     table.sort(rows, function(x, y) return x[1] < y[1] end)
-    c.got = true
+    c.got, S.drops = true, 0
     c.finish({ commodity = isCommodity, rows = rows })
 end
 
@@ -369,7 +397,7 @@ local function PrepareBuy(s, res)
         end
         if n == 0 then return Drop(s, "none at or below " .. Money(s.max) .. " now (cheapest " .. (rows[1] and Money(rows[1][1]) or "none") .. ")") end
         if cost > BudgetLeft(s) then return Say("Over budget: " .. Money(cost) .. " needed, " .. Money(BudgetLeft(s)) .. " left. Skip it or raise the budget.", "idle") end
-        Ready(string.format("BUY %d x %s\nfor %s (%s each, max %s)", n, StepName(s), Money(cost), Money(cost / n), Money(s.max)), function()
+        Ready(string.format("BUY %d x %s, all at once: press, then confirm\nfor %s (%s each, max %s)", n, StepName(s), Money(cost), Money(cost / n), Money(s.max)), function()
             ns.LedgerTag(s.src, s.id, 30)
             T.pending = { kind = "quote", step = s, n = n }
             ArmTimeout(T.pending)
@@ -384,7 +412,7 @@ local function PrepareBuy(s, res)
         end
         if not pick then return Drop(s, "no listing at or below " .. Money(s.max) .. " now (cheapest " .. (rows[1] and Money(rows[1][1]) or "none") .. ")") end
         if pick[1] > BudgetLeft(s) then return Say("Over budget: " .. Money(pick[1]) .. " needed, " .. Money(BudgetLeft(s)) .. " left. Skip it or raise the budget.", "idle") end
-        Ready(string.format("BUY %s\nfor %s (max %s)", StepName(s), Money(pick[1]), Money(s.max)), function()
+        Ready(string.format("BUY %s%s\nfor %s (max %s)", StepName(s), s.qty > 1 and string.format(" (%d to go, one per press)", s.qty) or "", Money(pick[1]), Money(s.max)), function()
             ns.LedgerTag(s.src, s.id)
             T.pending = { kind = "itembuy", step = s, price = pick[1] }
             ArmTimeout(T.pending)
@@ -421,7 +449,28 @@ end
 ---------------------------------------------------------------------------
 -- Posting
 ---------------------------------------------------------------------------
-local function Duration() local d = tonumber(Settings().postDuration) or 2; return math.max(1, math.min(3, d)) end
+local HOURS = { 2, 8, 24 }     -- what the game's posting times 1, 2, 3 mean
+local MAX_DEPOSIT = 0.05      -- 24 h only while its deposit is at most this share of the price, else 8 h
+
+-- how long to post, and the deposit for it. A deposit comes back when the item sells and is lost when it doesn't:
+-- cheap ones get the full day, items with a big deposit (gear) only 8 h. calc(duration) asks the game for the deposit.
+local function Duration(total, calc)
+    local function Dep(d) local ok, v = pcall(calc, d); return ok and tonumber(v) or nil end
+    local dur = math.max(1, math.min(3, math.floor(tonumber(Settings().postDuration) or 3)))
+    local dep = Dep(dur)
+    if dur == 3 and (not dep or dep > total * MAX_DEPOSIT) then dur = 2; dep = Dep(dur) end
+    return dur, dep
+end
+
+-- a post at market sells only after everything listed below it. Units at less than half our price, when they are more
+-- than a day of region sales: posting is pointless for now. Returns how many, or nil (also without TSM sales data).
+local function CheapWall(id, rows, market)
+    local _, perDay = SellsWell(id)
+    if not perDay then return end
+    local n = 0
+    for _, r in ipairs(rows) do if r[1] * 2 < market then n = n + r[2] end end
+    if n > math.max(1, math.floor(perDay)) then return n end
+end
 
 -- Other players' listings below the market price: one buy step that clears them all, or nil and why not.
 -- Worth it when every one can be bought (gear: one item per auction), reselling them all still pays after the AH
@@ -497,16 +546,19 @@ local function PreparePost(s, res)
         Note(string.format("%s: %d listed below market - buying them out first, then posting at %s.", StepName(s), below, Money(market)))
         return PrepareSoon(0)
     elseif below > 0 then
+        local wall = not s.var and CheapWall(s.id, rows, market)
+        if wall then
+            return Drop(s, string.format("%d listed at less than half of market %s, more than a day of sales: kept in your bags for now", wall, Money(market)))
+        end
         note = note .. string.format("\n%d listed below market by others; not bought out: %s.", below,
             s.clear == false and "the plan says not to" or (s.clears or 0) >= 2 and "already bought out twice" or why)
     end
     local price = market
-    local dur = Duration()
     if res.commodity then
         local n = math.min(s.qty, inBags)
-        local okD, dep = pcall(C_AuctionHouse.CalculateCommodityDeposit, s.id, dur, n)
-        Ready(string.format("POST %d x %s\nat market %s each (%s total, deposit %s)%s", n, StepName(s), Money(price), Money(price * n),
-            okD and Money(dep) or "?", note), function()
+        local dur, dep = Duration(price * n, function(d) return C_AuctionHouse.CalculateCommodityDeposit(s.id, d, n) end)
+        Ready(string.format("POST %d x %s\nat market %s each (%s total) for %d h, deposit %s%s", n, StepName(s), Money(price), Money(price * n),
+            HOURS[dur], dep and Money(dep) or "?", note), function()
             local slot = Slots(s.id)[1]
             if not slot then return Prepare() end
             local loc = ItemLocation:CreateFromBagAndSlot(slot[1], slot[2])
@@ -518,7 +570,10 @@ local function PreparePost(s, res)
         end)
     else
         -- gear and other non-commodities: one item per auction, one per press
-        Ready(string.format("POST %s\nat market %s%s", StepName(s), Money(price), note), function()
+        local at = Slots(s.id, s.var)[1]
+        local dur, dep = Duration(price, function(d)
+            return C_AuctionHouse.CalculateItemDeposit(ItemLocation:CreateFromBagAndSlot(at[1], at[2]), d, 1) end)
+        Ready(string.format("POST %s\nat market %s for %d h, deposit %s%s", StepName(s), Money(price), HOURS[dur], dep and Money(dep) or "?", note), function()
             local slot = Slots(s.id, s.var)[1]
             if not slot then return Prepare() end
             local loc = ItemLocation:CreateFromBagAndSlot(slot[1], slot[2])
@@ -673,6 +728,57 @@ local function BelowMarket(it, ladder, market)
     return below
 end
 
+-- a new scan against an older plan: buys that no longer pay go, the others shrink to what is still listed.
+-- Buys to keep stay (they are wanted for something else), and so does everything whose value isn't known now
+local function CheckPlanBuys(scan)
+    local q, gone = Q(), 0
+    if (q.planMade or 0) >= (scan.time or 0) then return 0 end
+    local T = ns.trade
+    local current = Current()
+    for j = #q.steps, 1, -1 do
+        local s = q.steps[j]
+        local busy = s == current and (T.phase == "quote" or T.phase == "confirm" or T.phase == "wait")
+        if s.a == "buy" and s.src == "plan" and (s.use == "resell" or s.use == "vendor" or s.use == "de") and not busy then
+            local it = scan.items[s.id]
+            local ladder = Ladder(it and (s.var and it.v and it.v[s.var] or not s.var and it.ladder))
+            local market = s.use == "resell" and (s.var and ns.EndingValue(s.id, s.var) or not s.var and ns.ValueOf(s.id)) or nil
+            local net
+            if s.use == "vendor" then net = select(11, GetItemInfo(s.id))
+            elseif s.use == "de" then net = Tsm("Destroy", s.id); net = net and net * (1 - AH_CUT)
+            elseif market then net = (s.var and market or ns.ResaleValue(s.id, market)) * (1 - AH_CUT) end
+            local each, all = WorthClicks(s.id, s.use)
+            local listed, n, profit = 0, 0, 0
+            for _, t in ipairs(ladder) do
+                if t[1] > s.max then break end
+                listed = listed + t[2]
+                if net and net - t[1] > 0 and net - t[1] >= each then
+                    local take = math.min(t[2], s.qty - n)
+                    n, profit = n + take, profit + take * (net - t[1])
+                end
+            end
+            -- all of the 8 cheapest prices saved are within the limit: more may be listed than we know
+            local more = ladder[1] and ladder[#ladder][1] <= s.max
+            local why
+            if listed == 0 then why = "none listed at or below " .. Money(s.max) .. " any more"
+            elseif net and (n == 0 or (profit < all and not more)) then why = "it no longer pays"
+            elseif market and not s.var then
+                local ok, perDay = SellsWell(s.id)
+                if ok and BelowMarket(it, ladder, market) > math.max(1, math.floor(perDay)) then why = "too many are listed below market now" end
+            end
+            if why then
+                if s == current then S.cur, T.fn, T.phase = nil, nil, "idle" end
+                table.remove(q.steps, j); gone = gone + 1
+                print("|cff33ff99CraftAdvisor|r old plan step removed: buy " .. s.qty .. " x " .. StepName(s) .. " - " .. why .. ".")
+            elseif net and not more and n < s.qty then
+                s.qty, s.why = n, "resell: " .. n .. " still listed cheap enough, profit about " .. Money(profit)
+                if s.use ~= "resell" then s.why = n .. " still listed cheap enough, profit about " .. Money(profit) end
+                if s == current then S.cur, T.fn, T.phase = nil, nil, "idle" end
+            end
+        end
+    end
+    return gone
+end
+
 local DEAL = { snipe = true, de = true, vendor = true, ending = true }   -- the kinds of deal (step.src)
 
 function ns.FindDeals(quiet)
@@ -705,6 +811,7 @@ function ns.FindDeals(quiet)
             for use, f in pairs(uses) do
                 if f then
                     local a = { use = use, qty = 0, profit = 0, max = 0, cost = 0 }
+                    local each, all = WorthClicks(id, use)
                     -- a resale buy takes no more than about a day of region sales: the rest would sit unsold
                     local cap = use == "snipe" and math.max(1, math.floor(select(2, SellsWell(id)) or 1)) or nil
                     local ladder = Ladder(it.ladder)
@@ -713,10 +820,11 @@ function ns.FindDeals(quiet)
                         if maxUnit > 0 and p > maxUnit then break end
                         if cap then if a.qty >= cap then break end; qty = math.min(qty, cap - a.qty) end
                         local pu = f(p)
-                        if not pu or pu <= 0 then break end   -- tiers are cheapest first: the rest pay even less
+                        if not pu or pu <= 0 or pu < each then break end   -- tiers are cheapest first: the rest pay even less
                         a.qty, a.profit, a.max, a.cost = a.qty + qty, a.profit + pu * qty, p, a.cost + p * qty
                     end
                     local enough = use == "vendor" and a.profit >= vendorMin or (a.profit >= minProfit and a.profit >= a.cost * minRoi)
+                    if a.profit < all then enough = false end   -- not worth the clicking
                     -- posted at market (never undercut), it sells only after everything that stays listed below market:
                     -- more than a day of sales there = not a snipe
                     if cap and a.qty > 0 and BelowMarket(it, ladder, value) > cap then enough = false end
@@ -735,8 +843,15 @@ function ns.FindDeals(quiet)
     end
     local good = ns.EndingDeals(scan, minProfit, minRoi, SellsWell)
     scan.endingDeals = good   -- plan.ps1 reads them
-    for _, d in ipairs(good) do table.insert(deals, d) end
+    for _, d in ipairs(good) do if d.profit >= d.qty * 2 * PerPress() then table.insert(deals, d) end end
+    CheckPlanBuys(scan)
     local steps = Q().steps
+    -- what the plan buys already is not bought a second time
+    for j = #deals, 1, -1 do
+        for _, s in ipairs(steps) do
+            if s.plan and s.a == "buy" and s.id == deals[j].id and s.var == deals[j].var then table.remove(deals, j); break end
+        end
+    end
     for j = #steps, 1, -1 do
         local s = steps[j]
         -- the old deals go (the scan is newer); the first one stays only while it is being bought right now
@@ -1083,7 +1198,7 @@ end
 for _, e in ipairs({ "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED" }) do
     ns.On(e, function(_, arg1) if S.cur then pcall(OnSearchResults, false, arg1) end end)
 end
-ns.On("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", function() S.backoff = GetTime() + 10 end)
+ns.On("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", OnDropped)
 ns.On("COMMODITY_PRICE_UPDATED", function(_, unit, total) pcall(OnQuote, unit, total) end)
 ns.On("COMMODITY_PRICE_UNAVAILABLE", function()
     if T.pending and (T.pending.kind == "quote" or T.pending.kind == "confirmwait") then T.pending = nil; Note("the AH could not quote a price - checking again"); PrepareSoon(1) end

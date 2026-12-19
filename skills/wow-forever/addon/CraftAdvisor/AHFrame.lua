@@ -211,18 +211,19 @@ local function CreateQueuePage(w)
     p.de = ns.SetupDisenchantButton(p)   -- the game's secure button: it keeps the game's look
     p.de:SetPoint("LEFT", clear, "RIGHT", 6, 0)
 
-    p.list = List(p, { { "", 60 }, { "Item", 260 }, { "Qty", 50, "RIGHT" }, { "Price", 115, "RIGHT" }, { "Total", 125, "RIGHT" },
+    p.list = List(p, { { "", 60 }, { "Item", 245 }, { "Qty", 45, "RIGHT" }, { "Presses", 55, "RIGHT" }, { "Price", 100, "RIGHT" }, { "Total", 110, "RIGHT" },
         { "Profit about", 105, "RIGHT" }, { "From", 91, "RIGHT" } }, function(r, s)
         local c = r.cells
         local price = s.a == "buy" and s.max or s.price
         c[1]:SetText(KIND[s.a] or s.a)
         c[2]:SetText(ns.StepName(s) .. (ns.TradeParked(s) and " |cffaaaaaa(in mail)|r" or ""))
         c[3]:SetText(tostring(s.qty or 1))
-        c[4]:SetText(price and Money(price) or "")
-        c[5]:SetText(price and Money(price * (s.qty or 1)) or "")
+        c[4]:SetText(tostring(ns.Presses(s) or ""))
+        c[5]:SetText(price and Money(price) or "")
+        c[6]:SetText(price and Money(price * (s.qty or 1)) or "")
         local g = Profit(s)
-        c[6]:SetText(g and ((g < 0 and "-" or "") .. Money(math.abs(g))) or "")
-        c[7]:SetText(SRC[s.src] or s.src or "")
+        c[7]:SetText(g and ((g < 0 and "-" or "") .. Money(math.abs(g))) or "")
+        c[8]:SetText(SRC[s.src] or s.src or "")
         if s == p.current then r.fill:SetColorTexture(unpack(C.now)) end
     end)
     p.list.head:SetPoint("TOPLEFT", 0, -164)

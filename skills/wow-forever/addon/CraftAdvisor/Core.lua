@@ -104,6 +104,7 @@ local DEFAULTS = {
     -- trade queue (Trade.lua); money in copper
     minProfit = 500,         -- a snipe / disenchant deal must make at least this much (5s) ...
     minRoi = 15,
+    minPerPress = 200,       -- ... and at least this much per press it takes, buying and posting (2s)
     minSaleRate = 10,        -- resale buys (snipes, buyouts) only for items TSM says sell: sale rate >= this % ...
     minSoldDay = 1,          -- ... and at least this many sold per day in the region             -- ... and at least this % of what it costs (deals compete by profit per gold anyway)
     vendorMinProfit = 50,    -- a below-vendor deal must make at least this much (50c; a merchant always pays)
@@ -112,7 +113,7 @@ local DEFAULTS = {
     maxDeals = 100,          -- deals queued from one scan (best profit per gold first, while the budget lasts)
     budgetPct = 90,          -- spend at most this % of your gold per AH visit (the rest: deposits, repairs) ...
     budget = 0,              -- ... or this fixed amount when above 0
-    postDuration = 2,        -- 1 = 12 h, 2 = 24 h, 3 = 48 h
+    postDuration = 3,        -- longest posting time: 1 = 2 h, 2 = 8 h, 3 = 24 h (8 h when 24 h costs a big deposit, Trade.lua)
 }
 
 function ns.Settings()
@@ -125,6 +126,11 @@ function ns.Settings()
         if s.budgetPct == 25 then s.budgetPct = nil end
         if s.maxDeals == 30 then s.maxDeals = nil end
         s.tradeV = 2
+    end
+    -- 2 was saved as "24 h", but in this game it means 8 h
+    if s.tradeV < 3 then
+        if s.postDuration == 2 then s.postDuration = nil end
+        s.tradeV = 3
     end
     for k, v in pairs(DEFAULTS) do if s[k] == nil then s[k] = v end end
     if type(s.minimap) ~= "table" then s.minimap = {} end   -- LibDBIcon position / hidden
